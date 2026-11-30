@@ -272,7 +272,7 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#history-data")).to_have_class("interactive")
     expect(page.locator("#history-observation")).to_contain_text("Tertinggi")
     controls = page.locator("#indicator-controls")
-    expect(controls.get_by_label("SMA20")).to_be_checked()
+    expect(controls.get_by_label("SMA20", exact=True)).to_be_checked()
     assert controls.evaluate("(el) => el.scrollWidth <= el.clientWidth")
     assert controls.locator("label").evaluate_all("(els) => els.every(el => el.getBoundingClientRect().height >= 44)")
     baseline = page.locator("#financial-chart canvas").count()
