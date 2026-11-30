@@ -243,7 +243,10 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
       geometry = historyGeometry(points);
       $("history-price-path").setAttribute("d", geometry.pricePath);
       $("history-volume-path").setAttribute("d", geometry.volumePath);
-      $("history-point").value = String(Number($("history-point").value) + data.points.length);
+      const slider = $("history-point");
+      const selectedIndex = Number(slider.value) + data.points.length;
+      slider.max = String(points.length - 1);
+      slider.value = String(selectedIndex);
       renderLabels(historyData);
       if (data.points.length) {
         if (chart) chart.prependPoints(points, chartMode(points));

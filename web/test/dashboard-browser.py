@@ -275,6 +275,7 @@ def smoke(browser, name, width, screenshots):
     expect(controls.get_by_label("SMA20", exact=True)).to_be_checked()
     assert controls.evaluate("(el) => el.scrollWidth <= el.clientWidth")
     assert controls.locator("label").evaluate_all("(els) => els.every(el => el.getBoundingClientRect().height >= 44)")
+    page.locator(".dashboard-shell").screenshot(path=screenshots / f"stock-explorer-{name}.png")
     baseline = page.locator("#financial-chart canvas").count()
     controls.get_by_label("RSI14").check()
     controls.get_by_label("MACD").check()

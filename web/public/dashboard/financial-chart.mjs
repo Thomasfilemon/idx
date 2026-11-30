@@ -38,7 +38,7 @@ export function createFinancialChart(host, points, mode, locale, onInspect, onOl
     setPriceData();
     chart.subscribeCrosshairMove(event => {
       const day = event.time;
-      if (!day) return;
+      if (!day || !event.sourceEvent) return; // Ignore programmatic crosshair updates.
       const key = typeof day === "string" ? day : [day.year, String(day.month).padStart(2, "0"),
         String(day.day).padStart(2, "0")].join("-");
       if (indices.has(key)) onInspect(indices.get(key));
