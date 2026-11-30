@@ -159,21 +159,21 @@
                   <select id="history-style"><option value="candlestick">Candlestick</option><option value="line" data-en="Line">Garis</option></select>
                   <p id="history-chart-status" class="notice" role="status"></p>
                   <div class="financial-chart-frame">
-                    <div id="financial-chart" hidden></div>
+                    <div id="financial-chart" tabindex="0" role="region" aria-label="Grafik harga. Gunakan tombol panah kiri dan kanan untuk menelusuri histori." data-en-aria-label="Price chart. Use left and right arrow keys to navigate history." hidden></div>
                     <div id="history-page-loading" class="history-page-loading" role="status" hidden>
                       <span class="history-page-spinner" aria-hidden="true"></span>
                       <span data-en="Loading earlier history…">Memuat histori sebelumnya…</span>
                     </div>
                   </div>
-                  <button id="history-older" type="button" class="action-button" data-en="Load earlier history" hidden>Muat histori sebelumnya</button>
+                  <p id="history-page-error" class="notice" role="status" hidden></p>
 <!-- pages stock -->
                   <fieldset id="indicator-controls"><legend data-en="Technical indicators">Indikator teknikal</legend>
-                    <label><input type="checkbox" value="sma20" checked> SMA20</label>
-                    <label><input type="checkbox" value="sma50"> SMA50</label>
-                    <label><input type="checkbox" value="sma200"> SMA200</label>
-                    <label><input type="checkbox" value="ema20"> EMA20</label>
-                    <label><input type="checkbox" value="rsi14"> RSI14</label>
-                    <label><input type="checkbox" value="macd"> MACD</label>
+                    <label data-indicator="sma20"><input type="checkbox" value="sma20" checked><span class="indicator-dot" aria-hidden="true"></span><span>SMA20</span></label>
+                    <label data-indicator="sma50"><input type="checkbox" value="sma50"><span class="indicator-dot" aria-hidden="true"></span><span>SMA50</span></label>
+                    <label data-indicator="sma200"><input type="checkbox" value="sma200"><span class="indicator-dot" aria-hidden="true"></span><span>SMA200</span></label>
+                    <label data-indicator="ema20"><input type="checkbox" value="ema20"><span class="indicator-dot" aria-hidden="true"></span><span>EMA20</span></label>
+                    <label data-indicator="rsi14"><input type="checkbox" value="rsi14"><span class="indicator-dot" aria-hidden="true"></span><span>RSI14</span></label>
+                    <label data-indicator="macd"><input type="checkbox" value="macd"><span class="indicator-dot" aria-hidden="true"></span><span>MACD</span></label>
                   </fieldset>
                   <p id="daily-notice" class="notice" data-en="Indicators use reported daily closes. Missing sessions in the verified 2026–2027 calendar reset the calculation; earlier observations are provider-reported.">Indikator memakai penutupan harian provider. Sesi yang hilang pada kalender terverifikasi 2026–2027 mengulang perhitungan; data lama mengikuti observasi provider.</p>
                   <p id="weekly-notice" class="notice" hidden data-en="Weekly indicators use reported weekly closes. Missing weeks reset calculation; the current week is provisional. Older weekly data is provider-reported and not verified against the exchange calendar.">Indikator mingguan menggunakan penutupan mingguan provider. Minggu yang hilang mengulang perhitungan; minggu berjalan bersifat sementara. Data mingguan lama belum diverifikasi dengan kalender bursa.</p>

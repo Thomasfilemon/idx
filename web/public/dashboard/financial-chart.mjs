@@ -38,7 +38,7 @@ export function createFinancialChart(host, points, mode, locale, onInspect, onOl
     setPriceData();
     chart.subscribeCrosshairMove(event => {
       const day = event.time;
-      if (!day) return;
+      if (!day || !event.sourceEvent) return; // Ignore programmatic crosshair updates.
       const key = typeof day === "string" ? day : [day.year, String(day.month).padStart(2, "0"),
         String(day.day).padStart(2, "0")].join("-");
       if (indices.has(key)) onInspect(indices.get(key));
@@ -105,6 +105,11 @@ export function createFinancialChart(host, points, mode, locale, onInspect, onOl
       const options = { passive: true, capture: true, signal: gesture.signal };
       const atStart = range => range && range.from < 8;
       let drag;
+      function requestOlder() {
+        interacted = false;
+        if (drag) drag.requested = true;
+        onOlder();
+      }
       host.addEventListener("pointerdown", event => {
         if (!event.isPrimary) return;
         interacted = true;
@@ -117,8 +122,7 @@ export function createFinancialChart(host, points, mode, locale, onInspect, onOl
         // Short series may already be clamped at their first bar. A deliberate
         // backward pan still needs to load older data even without a scale event.
         if (dx > 24 && dx > Math.abs(dy) && atStart(chart.timeScale().getVisibleLogicalRange())) {
-          drag.requested = true;
-          onOlder();
+          requestOlder();
         }
       }, options);
       for (const event of ["pointerup", "pointercancel", "pointerleave"]) {
@@ -128,9 +132,22 @@ export function createFinancialChart(host, points, mode, locale, onInspect, onOl
         host.addEventListener(event, () => { interacted = true; }, options);
       }
       chart.timeScale().subscribeVisibleLogicalRangeChange(range => {
-        if (interacted && atStart(range)) onOlder();
+        if (interacted && !drag?.requested && atStart(range)) requestOlder();
       });
     }
+    host.addEventListener("keydown", event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const scale = chart.timeScale();
+      const range = scale.getVisibleLogicalRange();
+      if (!range) return;
+      event.preventDefault();
+      const step = Math.max(1, Math.round((range.to - range.from) / 10));
+      const offset = event.key === "ArrowLeft" ? -step : step;
+      if (offset < 0 && range.from + offset < 8 && onOlder) {
+        onOlder();
+      }
+      scale.setVisibleLogicalRange({ from: range.from + offset, to: range.to + offset });
+    }, { signal: gesture.signal });
     return {
       setIndicators,
       prependPoints: (nextPoints, nextMode) => {
