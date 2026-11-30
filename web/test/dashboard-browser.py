@@ -236,6 +236,14 @@ def smoke(browser, name, width, screenshots):
     assert (market_requests, quote_requests) == (counts[0] + 1, counts[1] + 1)
     expect(page.locator("section#history-panel")).to_be_visible()
     expect(page.locator("#chart-symbol")).to_have_text("BBRI")
+    assert page.locator("#stocks").evaluate("(el) => el.scrollWidth <= el.clientWidth")
+    assert page.locator("#stocks .stock").evaluate_all("""(cards) => cards.length > 0 && cards.every(card => {
+        const rect = card.getBoundingClientRect();
+        const quote = card.querySelector('.stock-right').getBoundingClientRect();
+        const list = card.parentElement.getBoundingClientRect();
+        return rect.right <= list.right + 1 && quote.right <= rect.right + 1 && card.scrollWidth <= card.clientWidth;
+    })""")
+
     expect(page.locator("#financial-chart canvas").first).to_be_visible()
     expect(page.locator("#history-rows tr")).to_have_count(0)
     assert page.locator("#issuer-search").bounding_box()["y"] < page.locator("#history-panel").bounding_box()["y"]
@@ -264,6 +272,9 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#history-data")).to_have_class("interactive")
     expect(page.locator("#history-observation")).to_contain_text("Tertinggi")
     controls = page.locator("#indicator-controls")
+    expect(controls.get_by_label("SMA20")).to_be_checked()
+    assert controls.evaluate("(el) => el.scrollWidth <= el.clientWidth")
+    assert controls.locator("label").evaluate_all("(els) => els.every(el => el.getBoundingClientRect().height >= 44)")
     baseline = page.locator("#financial-chart canvas").count()
     controls.get_by_label("RSI14").check()
     controls.get_by_label("MACD").check()
@@ -275,7 +286,7 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#financial-chart canvas")).to_have_count(baseline)
     expect(page.locator("#history-status")).to_contain_text("Data lama")
     period.select_option("3w")
-    expect(page.locator("#history-older")).to_be_visible()
+    expect(page.locator("#history-older")).to_have_count(0)
     expect(page.locator("#history-dates")).to_contain_text("2026-11-19")
     canvas = page.locator("#financial-chart canvas").first
     expect(canvas).to_be_visible()
@@ -284,7 +295,7 @@ def smoke(browser, name, width, screenshots):
     loading = page.locator("#history-page-loading")
     expect(loading).to_be_hidden()
     if mobile:
-        page.locator("#history-older").click()
+        page.locator("#financial-chart").press("ArrowLeft")
     else:
         canvas = page.locator("#financial-chart canvas").first
         expect(canvas).to_be_visible()
@@ -296,14 +307,21 @@ def smoke(browser, name, width, screenshots):
         page.mouse.up()
     expect(loading).to_be_visible()
     assert original_canvas.evaluate("(el) => el.isConnected")
-    expect(page.locator("#history-older")).to_be_disabled()
+    route, cors, response = older_responses.pop(0)
+    route.fulfill(status=503, headers=cors, json={"error": "temporary failure"})
+    expect(page.locator("#history-page-error")).to_be_visible()
+    expect(loading).to_be_hidden()
+    assert original_canvas.evaluate("(el) => el.isConnected")
+    page.locator("#financial-chart").press("ArrowLeft")
+    expect(loading).to_be_visible()
     route, cors, response = older_responses.pop(0)
     route.fulfill(headers=cors, json=response)
+    expect(page.locator("#history-page-error")).to_be_hidden()
     expect(page.locator("#history-dates")).to_contain_text("2026-10-01")
     expect(loading).to_be_hidden()
     assert original_canvas.evaluate("(el) => el.isConnected")
     assert page.locator("#financial-chart").bounding_box()["height"] == original_chart["height"]
-    expect(page.locator("#history-older")).to_be_hidden()
+    expect(page.locator("#history-older")).to_have_count(0)
     expect(period).to_have_value("3w")
     assert "range=3w" in page.url
     page.locator("#history-point").press("Home")
@@ -312,11 +330,11 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#weekly-notice")).to_be_visible()
     page.locator("#history-style").select_option("candlestick")
     expect(page.locator("#history-style")).to_have_value("candlestick")
-    expect(page.locator("#history-older")).to_be_visible()
+    expect(page.locator("#history-older")).to_have_count(0)
     canvas = page.locator("#financial-chart canvas").first
     expect(canvas).to_be_visible()
     original_canvas = canvas.element_handle()
-    page.locator("#history-older").click()
+    page.locator("#financial-chart").press("ArrowLeft")
     expect(loading).to_be_visible()
     assert original_canvas.evaluate("(el) => el.isConnected")
     route, cors, response = older_responses.pop(0)
@@ -325,7 +343,7 @@ def smoke(browser, name, width, screenshots):
     expect(loading).to_be_hidden()
     assert original_canvas.evaluate("(el) => el.isConnected")
     assert not older_responses
-    expect(page.locator("#history-older")).to_be_hidden()
+    expect(page.locator("#history-older")).to_have_count(0)
     period.select_option("3mo")
     page.locator("#symbol").fill("BBCA")
     page.locator("#add").click()
@@ -353,5 +371,6 @@ if __name__ == "__main__":
         browser = playwright.chromium.launch(executable_path=args.chrome)
         smoke(browser, "mobile-compact", 320, args.screenshots)
         smoke(browser, "mobile", 390, args.screenshots)
+        smoke(browser, "desktop-narrow", 980, args.screenshots)
         smoke(browser, "desktop", 1440, args.screenshots)
         browser.close()

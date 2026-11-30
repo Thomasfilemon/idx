@@ -21,7 +21,6 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
   let chartVersion = 0;
   let historySource;
   let olderLoading = false;
-  let olderFailed = false;
   let preferredMode = "candlestick";
   const host = $("financial-chart");
   function clearChart() {
@@ -165,9 +164,8 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
     if (!force && key === historyKey) return;
     historyKey = key;
     olderLoading = false;
-    olderFailed = false;
     if ($("history-page-loading")) $("history-page-loading").hidden = true;
-    if ($("history-older")) { $("history-older").hidden = true; $("history-older").disabled = false; }
+    if ($("history-page-error")) $("history-page-error").hidden = true;
     historyRequest?.abort();
     const request = new AbortController();
     historyRequest = request;
@@ -202,8 +200,6 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
       if (range === "all" && data.interval !== "1wk") throw Error("Expected weekly history");
       historyData = data;
       historySource = { provider, fetched_at };
-      if ($("history-older")) setLocalizedMessage($("history-older"), () => tr("Muat histori sebelumnya", "Load earlier history"));
-      if ($("history-older")) $("history-older").hidden = !data.next_before;
       geometry = historyGeometry(data.points);
       $("history-price-path").setAttribute("d", geometry.pricePath);
       $("history-volume-path").setAttribute("d", geometry.volumePath);
@@ -224,16 +220,14 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
       if (historyRequest === request && $("history-loading")) $("history-loading").hidden = true;
     }
   }
-  async function loadOlder(manual = false) {
-    if (!historyData?.next_before || olderLoading || (olderFailed && !manual)) return;
+  async function loadOlder() {
+    if (!historyData?.next_before || olderLoading) return;
     const request = historyRequest;
     const current = historyData;
     olderLoading = true;
-    olderFailed = false;
-    const button = $("history-older");
-    button.disabled = true;
+    const errorStatus = $("history-page-error");
+    if (errorStatus) errorStatus.hidden = true;
     if ($("history-page-loading")) $("history-page-loading").hidden = false;
-    setLocalizedMessage(button, () => tr("Memuat histori sebelumnya…", "Loading earlier history…"));
     try {
       const params = new URLSearchParams({ symbol: current.symbol, range: current.range, before: current.next_before, indicators: String(Boolean(current.calculation)) });
       const { data, provider, fetched_at } = ensureEnvelope(await api.get("/api/history?" + params, request.signal), "idx.daily-history.v1",
@@ -255,20 +249,21 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
         if (chart) chart.prependPoints(points, chartMode(points));
         else if (document.defaultView) drawChart();
       }
-      button.hidden = !data.next_before;
     } catch {
       if (request !== historyRequest) return;
-      olderFailed = true;
+      if (errorStatus) {
+        setLocalizedMessage(errorStatus, () => tr(
+          "Histori lama gagal dimuat. Geser ke tanggal lebih lama untuk mencoba lagi, atau perbarui data.",
+          "Earlier history could not be loaded. Pan toward older dates to retry, or refresh data."));
+        errorStatus.hidden = false;
+      }
     } finally {
       if (request === historyRequest) {
         olderLoading = false;
         if ($("history-page-loading")) $("history-page-loading").hidden = true;
-        button.disabled = false;
-        setLocalizedMessage(button, () => olderFailed ? tr("Coba lagi histori lama (perbarui jika gagal)", "Retry earlier history (refresh if it fails)") : tr("Muat histori sebelumnya", "Load earlier history"));
       }
     }
   }
-  $("history-older")?.addEventListener("click", () => loadOlder(true));
   $("history-panel").addEventListener("toggle", () => updateHistory());
   $("history-range").addEventListener("change", () => updateHistory());
   $("history-retry").addEventListener("click", () => {
