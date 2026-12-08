@@ -181,6 +181,10 @@ impl Provider for HistoryRouted {
             .is_some_and(|p| p.serves_interval(period, interval))
     }
 
+    async fn snapshot_quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
+        self.inner.snapshot_quotes(symbols).await
+    }
+
     async fn history(
         &self,
         symbol: &Symbol,

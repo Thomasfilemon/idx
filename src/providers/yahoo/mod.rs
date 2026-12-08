@@ -302,6 +302,10 @@ impl Provider for Yahoo {
         }
     }
 
+    async fn snapshot_quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
+        self.quotes_v7(symbols).await
+    }
+
     async fn history(
         &self,
         symbol: &Symbol,
@@ -531,6 +535,18 @@ mod tests {
         let again = y.quotes(&syms(&["BBCA", "BBRI", "TLKM"])).await.unwrap();
         assert!(again.cached);
         assert_eq!(be.call_count(), 3);
+    }
+
+    #[tokio::test]
+    async fn rejected_snapshot_batch_does_not_fan_out_to_chart() {
+        let be = session_routes(FixtureBackend::new()).route("v7/finance/quote", 503, "");
+        let (y, be, _d) = yahoo(be, CacheMode::Normal);
+        assert!(y
+            .snapshot_quotes(&syms(&["BBCA", "BBRI", "TLKM"]))
+            .await
+            .is_err());
+        assert_eq!(be.call_count(), 3);
+        assert_eq!(be.calls_matching("v8/finance/chart"), 0);
     }
 
     #[tokio::test]
