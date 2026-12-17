@@ -43,6 +43,12 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
       status.textContent = error === 409
         ? tr("Snapshot sudah berubah. Terapkan filter lagi untuk memuat halaman pertama.", "Snapshot changed. Apply filters again to load the first page.")
         : tr("Data penyaring belum tersedia. Coba lagi.", "Screener data is unavailable. Try again.");
+      if (error === 503) {
+        const market = document.createElement("a");
+        market.href = "./market.html";
+        market.textContent = tr("Buka Ringkasan Pasar", "Open Market Overview");
+        status.append(" ", market, tr(" lalu kembali ke Penyaring Saham.", " and return to the Screener."));
+      }
       return;
     }
     if (!data) return;

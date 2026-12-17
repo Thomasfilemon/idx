@@ -108,7 +108,7 @@ impl Yahoo {
         what: &str,
         symbol: &Symbol,
     ) -> Result<Fetched> {
-        let mut session = session::get(&self.fetcher, false).await?;
+        let mut session = quote_session(&self.fetcher, false).await?;
         for attempt in 0..2 {
             let (url, headers) = match &session {
                 Some(s) => (format!("{key}&crumb={}", urlencode(&s.crumb)), s.headers()),
@@ -128,7 +128,7 @@ impl Yahoo {
                 && !self.fetcher.is_offline()
             {
                 tracing::info!("yahoo session rejected, refreshing crumb");
-                session = session::get(&self.fetcher, true).await?;
+                session = quote_session(&self.fetcher, true).await?;
                 continue;
             }
             return Ok(fetched);
@@ -181,7 +181,15 @@ impl Yahoo {
             let fetched = self
                 .fetcher
                 .get(&url, &headers, self.ttls.quote, Some(&key))
-                .await?;
+                .await
+                .inspect_err(|err| {
+                    tracing::warn!(target: "idx_provider_status",
+                    stage = "yahoo_quote_fetch", kind = err.code(), "Yahoo quote request failed")
+                })?;
+            if !fetched.is_success() {
+                tracing::warn!(target: "idx_provider_status",
+                    stage = "yahoo_quote_http", status = fetched.status, "Yahoo quote response rejected");
+            }
 
             if fetched.status == 401 || fetched.status == 403 {
                 if attempt == 0 && !self.fetcher.is_offline() {
@@ -270,6 +278,13 @@ impl Yahoo {
     }
 }
 
+async fn quote_session(fetcher: &Fetcher, refresh: bool) -> Result<Option<session::Session>> {
+    session::get(fetcher, refresh).await.inspect_err(|err| {
+        tracing::warn!(target: "idx_provider_status", stage = "yahoo_quote_session",
+            refresh, kind = err.code(), "Yahoo quote session failed");
+    })
+}
+
 #[async_trait]
 impl Provider for Yahoo {
     fn name(&self) -> &'static str {
@@ -300,10 +315,6 @@ impl Provider for Yahoo {
                 Ok(fallback)
             }
         }
-    }
-
-    async fn snapshot_quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
-        self.quotes_v7(symbols).await
     }
 
     async fn history(
@@ -535,18 +546,6 @@ mod tests {
         let again = y.quotes(&syms(&["BBCA", "BBRI", "TLKM"])).await.unwrap();
         assert!(again.cached);
         assert_eq!(be.call_count(), 3);
-    }
-
-    #[tokio::test]
-    async fn rejected_snapshot_batch_does_not_fan_out_to_chart() {
-        let be = session_routes(FixtureBackend::new()).route("v7/finance/quote", 503, "");
-        let (y, be, _d) = yahoo(be, CacheMode::Normal);
-        assert!(y
-            .snapshot_quotes(&syms(&["BBCA", "BBRI", "TLKM"]))
-            .await
-            .is_err());
-        assert_eq!(be.call_count(), 3);
-        assert_eq!(be.calls_matching("v8/finance/chart"), 0);
     }
 
     #[tokio::test]

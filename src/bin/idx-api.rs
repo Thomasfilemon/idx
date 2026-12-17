@@ -30,7 +30,7 @@ use idx::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 
 const TIMEOUT: Duration = Duration::from_secs(25);
 const MARKET_TTL: Duration = Duration::from_secs(60);
@@ -38,11 +38,11 @@ const FAILURE_TTL: Duration = Duration::from_secs(5);
 type ApiError = (StatusCode, Json<Value>);
 type MarketResult = Result<Envelope<service::MarketWithMoverFallback>, ApiError>;
 
-#[derive(Default)]
-struct SnapshotCache {
-    current: Option<(String, Envelope<service::MarketWithMoverFallback>)>,
-    retry_at: Option<Instant>,
-    failure: Option<ApiError>,
+#[derive(Clone)]
+struct ScreenSnapshot {
+    id: String,
+    expires: Instant,
+    envelope: Envelope<service::MarketWithMoverFallback>,
 }
 
 #[derive(Clone)]
@@ -52,7 +52,8 @@ struct AppState {
     index: Symbol,
     quote_slots: Arc<Semaphore>,
     history_slots: Arc<Semaphore>,
-    market: Arc<Mutex<SnapshotCache>>,
+    market: Arc<Mutex<Option<(Instant, MarketResult)>>>,
+    screen_snapshot: Arc<RwLock<Option<ScreenSnapshot>>>,
 }
 
 #[derive(Deserialize)]
@@ -508,68 +509,6 @@ fn market_open(now: DateTime<Utc>) -> Option<bool> {
     )
 }
 
-async fn equity_snapshot(
-    state: &AppState,
-) -> Result<(String, Envelope<service::MarketWithMoverFallback>), ApiError> {
-    let mut cache = tokio::time::timeout(TIMEOUT, state.market.lock())
-        .await
-        .map_err(|_| timed_out())?;
-    if cache.retry_at.is_some_and(|next| Instant::now() < next) {
-        if let Some((id, mut data)) = cache.current.clone() {
-            data.cached = true;
-            if cache.failure.is_some() {
-                data.stale = true;
-                data.stale_reason = Some(StaleReason::FetchFailed);
-            }
-            return Ok((id, data));
-        }
-        return Err(cache.failure.clone().unwrap_or_else(unavailable));
-    }
-
-    let result: MarketResult = match tokio::time::timeout(
-        TIMEOUT,
-        service::market_overview_with_mover_fallback(
-            state.provider.as_ref(),
-            &state.universe,
-            &state.index,
-            10,
-            1e12,
-        ),
-    )
-    .await
-    {
-        Ok(Ok(data)) if !data.data.screen_rows.is_empty() => {
-            Ok(public_envelope(SCHEMA_MARKET, data))
-        }
-        Ok(Ok(_)) => Err(unavailable()),
-        Ok(Err(err)) => Err(provider_error(err)),
-        Err(_) => Err(timed_out()),
-    };
-    match result {
-        Ok(data) => {
-            let id = Utc::now()
-                .timestamp_nanos_opt()
-                .expect("current timestamp fits i64")
-                .to_string();
-            cache.current = Some((id.clone(), data.clone()));
-            cache.failure = None;
-            cache.retry_at = Some(Instant::now() + MARKET_TTL);
-            Ok((id, data))
-        }
-        Err(err) => {
-            cache.failure = Some(err.clone());
-            cache.retry_at = Some(Instant::now() + FAILURE_TTL);
-            if let Some((id, mut data)) = cache.current.clone() {
-                data.cached = true;
-                data.stale = true;
-                data.stale_reason = Some(StaleReason::FetchFailed);
-                return Ok((id, data));
-            }
-            Err(err)
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ScreenQuery {
@@ -629,7 +568,19 @@ async fn screen(
     }) {
         return Err(invalid());
     }
-    let (snapshot, envelope) = equity_snapshot(&state).await?;
+    let ScreenSnapshot {
+        id: snapshot,
+        expires,
+        mut envelope,
+    } = state.screen_snapshot.read().await.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "screen_snapshot_unavailable",
+            "Open Market Overview to load a quote snapshot, then retry.",
+        )
+    })?;
+    envelope.cached = true;
+    envelope.stale |= Instant::now() >= expires;
     if query.snapshot.is_some_and(|id| id != snapshot) {
         return Err(error(
             StatusCode::CONFLICT,
@@ -676,7 +627,73 @@ async fn market(
         ));
     }
 
-    let (_, envelope) = equity_snapshot(&state).await?;
+    let mut cache = tokio::time::timeout(TIMEOUT, state.market.lock())
+        .await
+        .map_err(|_| timed_out())?;
+    let result = if let Some((expires, result)) = &*cache {
+        if Instant::now() < *expires {
+            Some(result.clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let envelope = if let Some(result) = result {
+        let mut envelope = result?;
+        envelope.cached = true;
+        envelope
+    } else {
+        let result = match tokio::time::timeout(
+            TIMEOUT,
+            service::market_overview_with_mover_fallback(
+                state.provider.as_ref(),
+                &state.universe,
+                &state.index,
+                10,
+                1e12,
+            ),
+        )
+        .await
+        {
+            Ok(Ok(data))
+                if data.data.overview.index.is_none() && data.data.overview.quoted == 0 =>
+            {
+                Err(unavailable())
+            }
+            Ok(Ok(data)) => Ok(public_envelope(SCHEMA_MARKET, data)),
+            Ok(Err(err)) => Err(provider_error(err)),
+            Err(_) => Err(timed_out()),
+        };
+        let ttl = if result.is_ok() {
+            MARKET_TTL
+        } else {
+            FAILURE_TTL
+        };
+        let expires = Instant::now() + ttl;
+        let mut snapshot = state.screen_snapshot.write().await;
+        match &result {
+            Ok(data) if !data.data.screen_rows.is_empty() => {
+                *snapshot = Some(ScreenSnapshot {
+                    id: Utc::now()
+                        .timestamp_nanos_opt()
+                        .expect("current timestamp fits i64")
+                        .to_string(),
+                    expires,
+                    envelope: data.clone(),
+                });
+            }
+            Err(_) => {
+                if let Some(previous) = snapshot.as_mut() {
+                    previous.envelope.stale = true;
+                    previous.envelope.stale_reason = Some(StaleReason::FetchFailed);
+                }
+            }
+            Ok(_) => {}
+        }
+        *cache = Some((expires, result.clone()));
+        result?
+    };
     Ok(Json(Envelope {
         schema: envelope.schema,
         provider: envelope.provider,
@@ -783,7 +800,8 @@ fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<Heade
             index: Symbol::parse("^JKSE").expect("valid composite index"),
             quote_slots: Arc::new(Semaphore::new(4)),
             history_slots: Arc::new(Semaphore::new(2)),
-            market: Arc::new(Mutex::new(SnapshotCache::default())),
+            market: Arc::new(Mutex::new(None)),
+            screen_snapshot: Arc::new(RwLock::new(None)),
         })
         .layer(middleware::from_fn_with_state(
             Arc::<[HeaderValue]>::from(origins),
@@ -848,12 +866,12 @@ async fn main() -> anyhow::Result<()> {
     let log = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::Level::INFO.into())
         .from_env()?;
-    // Provider debug events can include full URLs. Enable only HTTP API events.
+    // Provider debug events can include full URLs. Enable API and sanitized provider events.
     tracing_subscriber::registry()
         .with(log)
         .with(
             tracing_subscriber::fmt::layer().with_filter(tracing_subscriber::filter::filter_fn(
-                |meta| meta.target() == "idx_api",
+                |meta| matches!(meta.target(), "idx_api" | "idx_provider_status"),
             )),
         )
         .init();
@@ -946,10 +964,6 @@ mod tests {
             sourced.stale = true;
             sourced.warnings.push("fixture private details".into());
             Ok(sourced)
-        }
-
-        async fn snapshot_quotes(&self, symbols: &[Symbol]) -> idx::Result<Sourced<Vec<Quote>>> {
-            self.quotes(symbols).await
         }
 
         async fn history(
@@ -1391,19 +1405,50 @@ mod tests {
             index: Symbol::parse("^JKSE").unwrap(),
             quote_slots: Arc::new(Semaphore::new(1)),
             history_slots: Arc::new(Semaphore::new(1)),
-            market: Arc::new(Mutex::new(SnapshotCache::default())),
+            market: Arc::new(Mutex::new(None)),
+            screen_snapshot: Arc::new(RwLock::new(None)),
         };
         let fixture = AppState {
             provider: Arc::new(Fixture(0.into(), true)),
             ..state.clone()
         };
-        let (id, original) = equity_snapshot(&fixture).await.unwrap();
-        state.market.lock().await.retry_at = None;
-        let (fallback_id, fallback) = equity_snapshot(&state).await.unwrap();
-        assert_eq!(id, fallback_id);
-        assert_eq!(original.fetched_at, fallback.fetched_at);
-        assert!(fallback.cached && fallback.stale);
-        assert_eq!(fallback.stale_reason, Some(StaleReason::FetchFailed));
+        assert!(market(State(fixture), axum::extract::RawQuery(None))
+            .await
+            .is_ok());
+        let original = state.screen_snapshot.read().await.clone().unwrap();
+        *state.market.lock().await = None;
+        assert!(market(State(state.clone()), axum::extract::RawQuery(None))
+            .await
+            .is_err());
+        let fallback = state.screen_snapshot.read().await.clone().unwrap();
+        assert_eq!(original.id, fallback.id);
+        assert_eq!(original.envelope.fetched_at, fallback.envelope.fetched_at);
+        assert!(fallback.envelope.stale);
+        assert_eq!(
+            fallback.envelope.stale_reason,
+            Some(StaleReason::FetchFailed)
+        );
+        let _refresh_guard = state.market.lock().await;
+        let response = tokio::time::timeout(
+            Duration::from_secs(1),
+            screen(
+                State(state.clone()),
+                Ok(Query(ScreenQuery {
+                    filter: String::new(),
+                    sort: None,
+                    ascending: false,
+                    limit: None,
+                    offset: 0,
+                    snapshot: None,
+                })),
+            ),
+        )
+        .await
+        .expect("Screener must not wait on the Market lock")
+        .unwrap()
+        .0;
+        assert_eq!(response.data.snapshot, original.id);
+        assert!(response.stale);
     }
 
     #[tokio::test]
@@ -1414,13 +1459,17 @@ mod tests {
             universe::load(None).unwrap().into_iter().take(2).collect(),
             vec![],
         );
-        let ((_, market), (status, screen)) = tokio::join!(
-            request(app.clone(), "/api/market"),
-            request(
-                app.clone(),
-                "/api/screen?filter=price%3E100,chg%3E0&limit=1"
-            )
+        assert_eq!(
+            request(app.clone(), "/api/screen").await.0,
+            StatusCode::SERVICE_UNAVAILABLE
         );
+        assert_eq!(provider.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let (_, market) = request(app.clone(), "/api/market").await;
+        let (status, screen) = request(
+            app.clone(),
+            "/api/screen?filter=price%3E100,chg%3E0&limit=1",
+        )
+        .await;
         assert_eq!(market["schema"], SCHEMA_MARKET);
         assert_eq!(status, StatusCode::OK);
         assert_eq!(screen["schema"], "idx.screen-page.v1");

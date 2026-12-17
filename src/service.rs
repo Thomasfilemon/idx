@@ -323,24 +323,8 @@ pub fn mark_behind(quotes: &mut [Quote], latest: NaiveDate) {
 /// are skipped; any other failure is fatal because the quotes are the base
 /// data. Returns the quotes and the number of symbols that answered.
 pub async fn quotes_all(p: &dyn Provider, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
-    collect_quotes(p, symbols, false).await
-}
-
-async fn collect_quotes(
-    p: &dyn Provider,
-    symbols: &[Symbol],
-    bounded: bool,
-) -> Result<Sourced<Vec<Quote>>> {
-    let batches: Vec<_> = symbols.chunks(150).collect();
-    let results = if bounded {
-        let mut results = Vec::with_capacity(batches.len());
-        for group in batches.chunks(3) {
-            results.extend(join_all(group.iter().map(|batch| p.snapshot_quotes(batch))).await);
-        }
-        results
-    } else {
-        join_all(batches.iter().map(|batch| p.quotes(batch))).await
-    };
+    let batches: Vec<&[Symbol]> = symbols.chunks(150).collect();
+    let results = join_all(batches.iter().map(|b| p.quotes(b))).await;
     let mut out = Sourced::fresh(Vec::<Quote>::new(), p.name());
     out.cached = true;
     for r in results {
@@ -465,13 +449,10 @@ async fn market_overview_inner(
         .map(|i| (&i.symbol, i.name.as_deref()))
         .collect();
     let symbols: Vec<Symbol> = universe.iter().map(|i| i.symbol.clone()).collect();
-    let (quotes, index_q) = futures::join!(collect_quotes(p, &symbols, allow_fallback), async {
-        if allow_fallback {
-            p.snapshot_quotes(std::slice::from_ref(index)).await
-        } else {
-            p.quotes(std::slice::from_ref(index)).await
-        }
-    });
+    let (quotes, index_q) = futures::join!(
+        quotes_all(p, &symbols),
+        p.quotes(std::slice::from_ref(index))
+    );
     let mut out = quotes?;
     let mut index_row = None;
     let mut market_state = None;

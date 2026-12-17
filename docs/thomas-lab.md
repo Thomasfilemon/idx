@@ -212,12 +212,13 @@ data does not match numeric filters and sorts last. Page size defaults to 25
 and is limited to 100. Pass `snapshot` with the next `offset`. HTTP 409 means
 the current snapshot changed, so restart at page one.
 
-The Market Overview and Screener share one refresh and reuse the provider
-cache. Yahoo batch quotes are used for the universe. This path avoids per-ticker
-Yahoo chart calls and MSN symbol lookups; those providers' ordinary quote
-methods remain available to other callers. Universe batches contain at most 150
-symbols and at most three batches run at once, plus the benchmark quote. The
-assembled snapshot remains fresh for 60 seconds. If a refresh fails, the
-previous in-memory snapshot stays available marked stale, with a five-second
-retry cooldown. A cold instance with no usable snapshot reports an error.
+Market Overview refreshes quotes through the regular provider chain, including
+its existing fallbacks. Each successful refresh that contains quotes publishes
+an in-memory screener snapshot. Screening, sorting, and pagination only read
+that snapshot and never call the provider or wait for the market refresh.
+
+A cold screener returns HTTP 503 `screen_snapshot_unavailable` until a request
+to `/api/market` successfully loads quotes. After the market's 60-second cache
+window, the screener labels the retained snapshot stale. A failed refresh
+preserves its contents and timestamp, with `fetch_failed` as the stale reason.
 The screener does not fetch individual fundamentals or histories.
