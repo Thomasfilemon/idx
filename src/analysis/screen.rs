@@ -432,7 +432,11 @@ pub fn sort_rows(rows: &mut [ScreenRow], key: Key, descending: bool) {
             (Some(_), None) => Ordering::Less,
             (Some(x), Some(y)) => {
                 let o = x.partial_cmp(&y).unwrap_or(Ordering::Equal);
-                (if descending { o.reverse() } else { o }).then_with(|| a.symbol.cmp(&b.symbol))
+                if descending {
+                    o.reverse()
+                } else {
+                    o
+                }
             }
         }
     });
