@@ -1544,9 +1544,13 @@ mod tests {
         assert!(response.stale);
         drop(refresh_guard);
         *state.market.lock().await = None;
-        market(State(fixture), axum::extract::RawQuery(None))
+        let recovered_market = market(State(fixture), axum::extract::RawQuery(None))
             .await
             .unwrap();
+        assert_ne!(
+            recovered_market.0.stale_reason,
+            Some(StaleReason::FetchFailed)
+        );
         let recovered = state.screen_snapshot.read().await;
         assert_ne!(recovered.as_ref().unwrap().id, original.id);
     }

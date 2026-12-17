@@ -50,6 +50,8 @@ pub async fn get(fetcher: &Fetcher, force_refresh: bool) -> Result<Option<Sessio
     let cookie_resp = fetcher.get_uncached(COOKIE_URL, &[]).await?;
     let cookie = cookie_pairs(&cookie_resp.header_values("set-cookie"));
     if cookie.is_empty() {
+        tracing::info!(target: "idx_provider_status",
+            stage = "yahoo_session_cookie", status = cookie_resp.status, "Yahoo did not issue a session cookie");
         return Err(IdxError::provider(
             NAME,
             "fc.yahoo.com did not set a cookie",
@@ -61,6 +63,8 @@ pub async fn get(fetcher: &Fetcher, force_refresh: bool) -> Result<Option<Sessio
         .await?;
     let crumb = crumb_resp.body.trim().to_string();
     if crumb_resp.status != 200 || crumb.is_empty() || crumb.len() > 64 || crumb.contains('<') {
+        tracing::info!(target: "idx_provider_status",
+            stage = "yahoo_session_crumb", status = crumb_resp.status, "Yahoo did not issue a usable crumb");
         return Err(IdxError::provider(
             NAME,
             format!("could not obtain crumb (HTTP {})", crumb_resp.status),
