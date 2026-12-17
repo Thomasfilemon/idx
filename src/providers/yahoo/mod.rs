@@ -183,11 +183,11 @@ impl Yahoo {
                 .get(&url, &headers, self.ttls.quote, Some(&key))
                 .await
                 .inspect_err(|err| {
-                    tracing::warn!(target: "idx_provider_status",
+                    tracing::info!(target: "idx_provider_status",
                     stage = "yahoo_quote_fetch", kind = err.code(), "Yahoo quote request failed")
                 })?;
             if !fetched.is_success() {
-                tracing::warn!(target: "idx_provider_status",
+                tracing::info!(target: "idx_provider_status",
                     stage = "yahoo_quote_http", status = fetched.status, "Yahoo quote response rejected");
             }
 
@@ -280,7 +280,7 @@ impl Yahoo {
 
 async fn quote_session(fetcher: &Fetcher, refresh: bool) -> Result<Option<session::Session>> {
     session::get(fetcher, refresh).await.inspect_err(|err| {
-        tracing::warn!(target: "idx_provider_status", stage = "yahoo_quote_session",
+        tracing::info!(target: "idx_provider_status", stage = "yahoo_quote_session",
             refresh, kind = err.code(), "Yahoo quote session failed");
     })
 }
