@@ -364,12 +364,12 @@ pub fn parse_filters(spec: &str) -> Result<Vec<Filter>> {
 pub fn numeric(row: &ScreenRow, key: Key) -> Option<f64> {
     let ratio = |v: Option<f64>| v.filter(|_| !row.mixed_currency());
     match key {
-        Key::Pe => row.pe_trailing,
+        Key::Pe => row.pe_trailing.filter(|v| *v > 0.0),
         Key::Fpe => row.pe_forward,
         Key::Pb => ratio(row.price_to_book),
-        Key::Mcap => row.market_cap,
-        Key::Price => row.price,
-        Key::Div => row.dividend_yield_pct,
+        Key::Mcap => row.market_cap.filter(|v| *v > 0.0),
+        Key::Price => row.price.filter(|v| *v > 0.0),
+        Key::Div => row.dividend_yield_pct.filter(|v| *v >= 0.0),
         Key::Eps => row.eps_ttm,
         Key::Volume => row.avg_volume_3m.map(|v| v as f64),
         Key::Chg => row.change_pct,
@@ -391,6 +391,7 @@ pub fn numeric(row: &ScreenRow, key: Key) -> Option<f64> {
         Key::Ps => ratio(row.price_to_sales),
         Key::Sector | Key::Industry => None,
     }
+    .filter(|v| v.is_finite())
 }
 
 fn text(row: &ScreenRow, key: Key) -> Option<&str> {

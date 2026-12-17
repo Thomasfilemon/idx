@@ -40,7 +40,7 @@
           <label><span data-en="Minimum dividend yield (%)">Dividend yield minimum (%)</span><input name="div" type="number" min="0" step="any"></label>
           <label><span data-en="Sort by">Urutkan menurut</span><select name="sort">
             <option value="mcap" data-en="Market cap">Kapitalisasi pasar</option>
-            <option value="price" data-en="Price">Harga</option>
+            <option value="price" selected data-en="Price">Harga</option>
             <option value="chg" data-en="Change">Perubahan</option>
             <option value="volume" data-en="Average volume">Volume rata-rata</option>
             <option value="pe">P/E</option><option value="div">Dividend yield</option>
@@ -52,6 +52,7 @@
           <button class="btn btn-primary" type="submit" data-en="Apply filters">Terapkan filter</button>
         </form>
         <p id="screen-status" role="status"></p>
+        <p id="screen-coverage"></p>
         <div class="screen-table-wrap" tabindex="0" role="region" aria-label="Hasil penyaringan" data-en-aria-label="Screen results">
           <table class="screen-table">
             <thead><tr>

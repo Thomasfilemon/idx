@@ -297,6 +297,26 @@ impl Fetched {
     }
 }
 
+tokio::task_local! {
+    static PROVIDER_REQUESTS: std::cell::Cell<usize>;
+}
+
+/// Counts backend attempts within one refresh, excluding cache hits and other requests.
+pub async fn count_provider_requests<T>(
+    operation: impl std::future::Future<Output = T>,
+) -> (T, usize) {
+    PROVIDER_REQUESTS
+        .scope(std::cell::Cell::new(0), async {
+            let result = operation.await;
+            (result, PROVIDER_REQUESTS.with(std::cell::Cell::get))
+        })
+        .await
+}
+
+fn record_provider_request() {
+    let _ = PROVIDER_REQUESTS.try_with(|count| count.set(count.get() + 1));
+}
+
 pub struct Fetcher {
     backend: Arc<dyn Backend>,
     cache: Cache,
@@ -334,6 +354,7 @@ impl Fetcher {
             return Err(IdxError::OfflineMiss(format!("{url} is not cached")));
         }
         let _wait = crate::progress::request(url);
+        record_provider_request();
         self.backend.get(url, headers).await
     }
 
@@ -348,6 +369,7 @@ impl Fetcher {
             return Err(IdxError::OfflineMiss(format!("{url} needs the network")));
         }
         let _wait = crate::progress::request(url);
+        record_provider_request();
         self.backend.post(url, headers, body).await
     }
 
@@ -484,6 +506,7 @@ impl Fetcher {
 
         let live = {
             let _wait = crate::progress::request(url);
+            record_provider_request();
             match body {
                 Some(b) => self.backend.post(url, headers, b).await,
                 None => self.backend.get(url, headers).await,

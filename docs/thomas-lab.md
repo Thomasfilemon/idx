@@ -207,18 +207,21 @@ timestamps, freshness, universe size, quote coverage, total matches, rows and
 the next offset. Supported keys are `price`, `chg` (percent), `mcap`, `volume`
 (three-month average share volume, matching CLI), `pe` (trailing) and `div`
 (dividend yield percent). Filters combine with AND, up to eight clauses.
-Sort defaults to descending market cap, with ticker breaking ties. Missing
+Sort defaults to descending price, with ticker breaking ties. Missing
 data does not match numeric filters and sorts last. Page size defaults to 25
 and is limited to 100. Pass `snapshot` with the next `offset`. HTTP 409 means
 the current snapshot changed, so restart at page one.
 
-Market Overview refreshes quotes through the regular provider chain, including
-its existing fallbacks. Each successful refresh that contains quotes publishes
-an in-memory screener snapshot. Screening, sorting, and pagination only read
-that snapshot and never call the provider or wait for the market refresh.
+Market Overview and unpinned screener requests share one refresh through the
+regular provider chain. A pinned page reads only its snapshot. After a failed
+refresh, both endpoints retain their last usable snapshot with a stale marker
+and a five-second retry cooldown. Without a usable snapshot, the request
+returns an error. A successful refresh can expire the previous page ID.
 
-A cold screener returns HTTP 503 `screen_snapshot_unavailable` until a request
-to `/api/market` successfully loads quotes. After the market's 60-second cache
-window, the screener labels the retained snapshot stale. A failed refresh
-preserves its contents and timestamp, with `fetch_failed` as the stale reason.
-The screener does not fetch individual fundamentals or histories.
+`field_coverage` counts usable numeric values per field across all quoted rows
+before filtering. `unavailable_fields` lists requested filter or sort keys that
+have zero coverage. Such requests return an empty page with this explicit
+reason. Invalid or missing values remain null when displayed. Negative daily
+change and zero traded volume or yield are valid; non-positive P/E, price, and
+market cap are unavailable for ranking and filtering. The screener does not
+fetch per-issuer financials or histories.

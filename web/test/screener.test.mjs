@@ -11,9 +11,9 @@ test("screener builds quote filters using the shared Rust DSL", () => {
   assert.equal(query.get("limit"), "25");
 });
 
-test("screener defaults to descending market cap and retains zero thresholds", () => {
+test("screener defaults to descending price and retains zero thresholds", () => {
   const query = screenParams(new URLSearchParams({ chg: "0" }));
-  assert.equal(query.get("sort"), "mcap");
+  assert.equal(query.get("sort"), "price");
   assert.equal(query.get("ascending"), "false");
   assert.equal(query.get("filter"), "chg>=0");
 });

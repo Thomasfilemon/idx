@@ -70,6 +70,8 @@ def smoke(browser, name, width, screenshots):
                     **OPTIONS, "schema": "idx.screen-page.v1", "stale": True,
                     "data": {"snapshot": "fixture-1", "as_of": NOW, "universe": 955,
                              "quoted": 911, "total_matches": 26 if matched else 0,
+                             "field_coverage": {"price": 911, "chg": 910, "mcap": 0, "pe": 0, "div": 0, "volume": 0},
+                             "unavailable_fields": [],
                              "next_offset": 25 if matched else None,
                              "rows": [BBCA] if matched else []},
                 })
@@ -370,6 +372,8 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#history-status")).to_contain_text("Histori TLKM belum dapat dimuat")
     page.get_by_role("link", name="Penyaring saham", exact=True).click()
     expect(page.locator("#screen-status")).to_contain_text("Snapshot lama")
+    expect(page.locator('#screen-form input[name="mcap"]')).to_be_disabled()
+    expect(page.locator("#screen-coverage")).to_contain_text("910/911")
     expect(page.locator("#screen-results a")).to_have_attribute("href", "./stock.html?symbol=BBCA&range=3mo")
     page.locator("#screen-next").click()
     expect(page.locator("#screen-status")).to_contain_text("Snapshot sudah berubah")

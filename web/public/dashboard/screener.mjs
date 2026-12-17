@@ -10,7 +10,7 @@ export function screenParams(values) {
   }
   return new URLSearchParams({
     filter: filters.join(","),
-    sort: values.get("sort") || "mcap",
+    sort: values.get("sort") || "price",
     ascending: String(values.get("direction") === "asc"),
     limit: String(PAGE_SIZE),
   });
@@ -43,12 +43,6 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
       status.textContent = error === 409
         ? tr("Snapshot sudah berubah. Terapkan filter lagi untuk memuat halaman pertama.", "Snapshot changed. Apply filters again to load the first page.")
         : tr("Data penyaring belum tersedia. Coba lagi.", "Screener data is unavailable. Try again.");
-      if (error === 503) {
-        const market = document.createElement("a");
-        market.href = "./market.html";
-        market.textContent = tr("Buka Ringkasan Pasar", "Open Market Overview");
-        status.append(" ", market, tr(" lalu kembali ke Penyaring Saham.", " and return to the Screener."));
-      }
       return;
     }
     if (!data) return;
@@ -63,6 +57,35 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
       tr("Waktu data", "Data as of") + " " + formatting.date(data.as_of),
       tr("Diambil", "Fetched") + " " + formatting.date(page.fetched_at),
     ].filter(Boolean).join(" · ");
+    const coverage = $("screen-coverage");
+    coverage.replaceChildren();
+    if (data.field_coverage) {
+      const counts = [];
+      const sort = form.elements.namedItem("sort");
+      for (const option of sort.options) {
+        const count = data.field_coverage[option.value];
+        const input = form.elements.namedItem(option.value);
+        option.disabled = count === 0;
+        input.disabled = count === 0;
+        if (count != null && count < data.quoted) {
+          counts.push(option.textContent + " " + count + "/" + data.quoted);
+        }
+      }
+      if (sort.selectedOptions[0]?.disabled) {
+        sort.value = Array.from(sort.options).find(option => !option.disabled)?.value ?? "";
+      }
+      coverage.textContent = counts.length
+        ? tr("Cakupan field dalam snapshot — ", "Field coverage in snapshot — ") + counts.join(" · ")
+        : "";
+    }
+    if (data.unavailable_fields?.length) {
+      status.textContent += " · " + tr(
+        "Data untuk filter atau urutan yang dipilih tidak tersedia. Sesuaikan pilihan dan terapkan lagi.",
+        "Data for the selected filter or sort is unavailable. Adjust your selection and apply again.",
+      );
+    } else if (data.total_matches === 0) {
+      status.textContent += tr(" · Tidak ada saham yang cocok.", " · No stocks match.");
+    }
     for (const row of data.rows) {
       const trEl = document.createElement("tr");
       const name = document.createElement("td");
