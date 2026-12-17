@@ -221,3 +221,26 @@
   [data-page="stock"] .dashboard-list { padding: 16px; }
   [data-page="stock"] #stocks .stock { padding: 10px; }
 }
+
+.screen-controls {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 12px;
+  align-items: end;
+}
+.screen-controls label { display: grid; gap: 6px; }
+.screen-controls input, .screen-controls select, .screen-pagination button {
+  color: inherit;
+  background: #141e30;
+  border: 1px solid #344454;
+  border-radius: 8px;
+  padding: 8px;
+  min-height: 44px;
+  min-width: 0;
+}
+.screen-table-wrap { overflow-x: auto; margin-block: 16px; }
+.screen-table { border-collapse: collapse; width: 100%; }
+.screen-table :is(th, td) { padding: 12px; text-align: right; white-space: nowrap; border-bottom: 1px solid #344454; }
+.screen-table :is(th, td):first-child { text-align: left; }
+.screen-pagination { display: flex; gap: 12px; }
+.screen-pagination button:disabled { opacity: .5; }

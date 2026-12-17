@@ -213,6 +213,16 @@ pub trait Provider: Send + Sync {
     async fn quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>>;
 
     /// OHLCV bars, oldest first.
+    /// Batch-only market snapshot path. Providers with per-symbol fan-out
+    /// must opt in explicitly before serving a multi-symbol batch.
+    async fn snapshot_quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
+        if symbols.len() == 1 {
+            self.quotes(symbols).await
+        } else {
+            Err(IdxError::unsupported(self.name(), "batch snapshot quotes"))
+        }
+    }
+
     async fn history(
         &self,
         symbol: &Symbol,
@@ -424,6 +434,10 @@ impl Provider for Chain {
 
     async fn quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
         first_ok!(self, p => p.quotes(symbols))
+    }
+
+    async fn snapshot_quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
+        first_ok!(self, p => p.snapshot_quotes(symbols))
     }
 
     async fn history(

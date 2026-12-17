@@ -193,3 +193,31 @@ missing calendar weeks reset the indicator window. Minimum observation counts
 are measured in weeks. Historical weekly completeness is based on provider
 bars, since the verified exchange calendar only covers 2026–2027. The
 provider's coverage and listing history bound available pages.
+
+## Quote screener (Phase 4.2)
+
+```sh
+curl -G 'http://127.0.0.1:8000/api/screen' \
+  --data-urlencode 'filter=mcap>=10T,pe>0,pe<=15' \
+  --data-urlencode 'sort=mcap'
+```
+
+`idx.screen-page.v1` contains a quote snapshot ID, market data and fetch
+timestamps, freshness, universe size, quote coverage, total matches, rows and
+the next offset. Supported keys are `price`, `chg` (percent), `mcap`, `volume`
+(three-month average share volume, matching CLI), `pe` (trailing) and `div`
+(dividend yield percent). Filters combine with AND, up to eight clauses.
+Sort defaults to descending market cap, with ticker breaking ties. Missing
+data does not match numeric filters and sorts last. Page size defaults to 25
+and is limited to 100. Pass `snapshot` with the next `offset`. HTTP 409 means
+the current snapshot changed, so restart at page one.
+
+The Market Overview and Screener share one refresh and reuse the provider
+cache. Yahoo batch quotes are used for the universe. This path avoids per-ticker
+Yahoo chart calls and MSN symbol lookups; those providers' ordinary quote
+methods remain available to other callers. Universe batches contain at most 150
+symbols and at most three batches run at once, plus the benchmark quote. The
+assembled snapshot remains fresh for 60 seconds. If a refresh fails, the
+previous in-memory snapshot stays available marked stale, with a five-second
+retry cooldown. A cold instance with no usable snapshot reports an error.
+The screener does not fetch individual fundamentals or histories.

@@ -15,11 +15,14 @@ use axum::{
 };
 use chrono::{DateTime, Datelike, Months, NaiveDate, Timelike, Utc, Weekday};
 use idx::{
-    analysis::technical::{daily_indicators, DailyIndicators},
+    analysis::{
+        screen as screening,
+        technical::{daily_indicators, DailyIndicators},
+    },
     cli::{build_context, GlobalOpts},
     error::IdxError,
     holidays,
-    model::{Interval, MarketOverview, Period, Symbol},
+    model::{Interval, MarketOverview, Period, ScreenRow, StaleReason, Symbol},
     output::json::{Envelope, SCHEMA_MARKET, SCHEMA_QUOTES},
     providers::Provider,
     service,
@@ -35,6 +38,13 @@ const FAILURE_TTL: Duration = Duration::from_secs(5);
 type ApiError = (StatusCode, Json<Value>);
 type MarketResult = Result<Envelope<service::MarketWithMoverFallback>, ApiError>;
 
+#[derive(Default)]
+struct SnapshotCache {
+    current: Option<(String, Envelope<service::MarketWithMoverFallback>)>,
+    retry_at: Option<Instant>,
+    failure: Option<ApiError>,
+}
+
 #[derive(Clone)]
 struct AppState {
     provider: Arc<dyn Provider>,
@@ -42,7 +52,7 @@ struct AppState {
     index: Symbol,
     quote_slots: Arc<Semaphore>,
     history_slots: Arc<Semaphore>,
-    market: Arc<Mutex<Option<(Instant, MarketResult)>>>,
+    market: Arc<Mutex<SnapshotCache>>,
 }
 
 #[derive(Deserialize)]
@@ -498,6 +508,162 @@ fn market_open(now: DateTime<Utc>) -> Option<bool> {
     )
 }
 
+async fn equity_snapshot(
+    state: &AppState,
+) -> Result<(String, Envelope<service::MarketWithMoverFallback>), ApiError> {
+    let mut cache = tokio::time::timeout(TIMEOUT, state.market.lock())
+        .await
+        .map_err(|_| timed_out())?;
+    if cache.retry_at.is_some_and(|next| Instant::now() < next) {
+        if let Some((id, mut data)) = cache.current.clone() {
+            data.cached = true;
+            if cache.failure.is_some() {
+                data.stale = true;
+                data.stale_reason = Some(StaleReason::FetchFailed);
+            }
+            return Ok((id, data));
+        }
+        return Err(cache.failure.clone().unwrap_or_else(unavailable));
+    }
+
+    let result: MarketResult = match tokio::time::timeout(
+        TIMEOUT,
+        service::market_overview_with_mover_fallback(
+            state.provider.as_ref(),
+            &state.universe,
+            &state.index,
+            10,
+            1e12,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(data)) if !data.data.screen_rows.is_empty() => {
+            Ok(public_envelope(SCHEMA_MARKET, data))
+        }
+        Ok(Ok(_)) => Err(unavailable()),
+        Ok(Err(err)) => Err(provider_error(err)),
+        Err(_) => Err(timed_out()),
+    };
+    match result {
+        Ok(data) => {
+            let id = Utc::now()
+                .timestamp_nanos_opt()
+                .expect("current timestamp fits i64")
+                .to_string();
+            cache.current = Some((id.clone(), data.clone()));
+            cache.failure = None;
+            cache.retry_at = Some(Instant::now() + MARKET_TTL);
+            Ok((id, data))
+        }
+        Err(err) => {
+            cache.failure = Some(err.clone());
+            cache.retry_at = Some(Instant::now() + FAILURE_TTL);
+            if let Some((id, mut data)) = cache.current.clone() {
+                data.cached = true;
+                data.stale = true;
+                data.stale_reason = Some(StaleReason::FetchFailed);
+                return Ok((id, data));
+            }
+            Err(err)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenQuery {
+    #[serde(default)]
+    filter: String,
+    sort: Option<String>,
+    #[serde(default)]
+    ascending: bool,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+    snapshot: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct ScreenPage {
+    snapshot: String,
+    as_of: Option<DateTime<chrono::FixedOffset>>,
+    universe: usize,
+    quoted: usize,
+    total_matches: usize,
+    next_offset: Option<usize>,
+    rows: Vec<ScreenRow>,
+}
+
+fn screen_key(key: screening::Key) -> bool {
+    use screening::Key::*;
+    matches!(key, Price | Chg | Volume | Mcap | Pe | Div)
+}
+
+async fn screen(
+    State(state): State<AppState>,
+    query: Result<Query<ScreenQuery>, QueryRejection>,
+) -> Result<Json<Envelope<ScreenPage>>, ApiError> {
+    let invalid = || {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_screen_query",
+            "Invalid filters, sort or page.",
+        )
+    };
+    let Query(query) = query.map_err(|_| invalid())?;
+    let sort = screening::Key::parse(query.sort.as_deref().unwrap_or("mcap"))
+        .filter(|key| screen_key(*key))
+        .ok_or_else(invalid)?;
+    let limit = query.limit.unwrap_or(25);
+    if !(1..=100).contains(&limit)
+        || query.offset > state.universe.len()
+        || (query.offset > 0 && query.snapshot.is_none())
+        || query.filter.split([',', ';']).count() > 8
+    {
+        return Err(invalid());
+    }
+    let filters = screening::parse_filters(&query.filter).map_err(|_| invalid())?;
+    if filters.iter().any(|f| {
+        !screen_key(f.key) || !matches!(f.value, screening::Value::Num(n) if n.is_finite())
+    }) {
+        return Err(invalid());
+    }
+    let (snapshot, envelope) = equity_snapshot(&state).await?;
+    if query.snapshot.is_some_and(|id| id != snapshot) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "snapshot_expired",
+            "Snapshot changed. Reload the first page.",
+        ));
+    }
+    let mut rows = envelope.data.screen_rows;
+    let quoted = rows.len();
+    rows.retain(|row| screening::matches(row, &filters));
+    screening::sort_rows(&mut rows, sort, !query.ascending);
+    let total_matches = rows.len();
+    let end = query.offset + limit;
+    let data = ScreenPage {
+        snapshot,
+        as_of: envelope.data.overview.as_of,
+        universe: envelope.data.overview.universe,
+        quoted,
+        total_matches,
+        next_offset: (end < total_matches).then_some(end),
+        rows: rows.into_iter().skip(query.offset).take(limit).collect(),
+    };
+    Ok(Json(Envelope {
+        schema: "idx.screen-page.v1".into(),
+        provider: envelope.provider,
+        fetched_at: envelope.fetched_at,
+        cached: envelope.cached,
+        stale: envelope.stale,
+        stale_reason: envelope.stale_reason,
+        warnings: envelope.warnings,
+        data,
+    }))
+}
+
 async fn market(
     State(state): State<AppState>,
     query: axum::extract::RawQuery,
@@ -510,52 +676,7 @@ async fn market(
         ));
     }
 
-    let mut cache = tokio::time::timeout(TIMEOUT, state.market.lock())
-        .await
-        .map_err(|_| timed_out())?;
-    let result = if let Some((expires, result)) = &*cache {
-        if Instant::now() < *expires {
-            Some(result.clone())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let envelope = if let Some(result) = result {
-        let mut envelope = result?;
-        envelope.cached = true;
-        envelope
-    } else {
-        let result = match tokio::time::timeout(
-            TIMEOUT,
-            service::market_overview_with_mover_fallback(
-                state.provider.as_ref(),
-                &state.universe,
-                &state.index,
-                10,
-                1e12,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(data))
-                if data.data.overview.index.is_none() && data.data.overview.quoted == 0 =>
-            {
-                Err(unavailable())
-            }
-            Ok(Ok(data)) => Ok(public_envelope(SCHEMA_MARKET, data)),
-            Ok(Err(err)) => Err(provider_error(err)),
-            Err(_) => Err(timed_out()),
-        };
-        let ttl = if result.is_ok() {
-            MARKET_TTL
-        } else {
-            FAILURE_TTL
-        };
-        *cache = Some((Instant::now() + ttl, result.clone()));
-        result?
-    };
+    let (_, envelope) = equity_snapshot(&state).await?;
     Ok(Json(Envelope {
         schema: envelope.schema,
         provider: envelope.provider,
@@ -646,6 +767,7 @@ fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<Heade
     Router::new()
         .route("/api/quote", get(quote))
         .route("/api/market", get(market))
+        .route("/api/screen", get(screen))
         .route("/api/history", get(history))
         .route_layer(middleware::from_fn_with_state(
             Arc::new(ApiBudget {
@@ -661,7 +783,7 @@ fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<Heade
             index: Symbol::parse("^JKSE").expect("valid composite index"),
             quote_slots: Arc::new(Semaphore::new(4)),
             history_slots: Arc::new(Semaphore::new(2)),
-            market: Arc::new(Mutex::new(None)),
+            market: Arc::new(Mutex::new(SnapshotCache::default())),
         })
         .layer(middleware::from_fn_with_state(
             Arc::<[HeaderValue]>::from(origins),
@@ -824,6 +946,10 @@ mod tests {
             sourced.stale = true;
             sourced.warnings.push("fixture private details".into());
             Ok(sourced)
+        }
+
+        async fn snapshot_quotes(&self, symbols: &[Symbol]) -> idx::Result<Sourced<Vec<Quote>>> {
+            self.quotes(symbols).await
         }
 
         async fn history(
@@ -1255,6 +1381,83 @@ mod tests {
         assert_eq!(first["fetched_at"], "2026-11-18T04:00:00Z");
         assert_eq!(second["cached"], true);
         assert_eq!(provider.0.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_preserves_previous_snapshot() {
+        let state = AppState {
+            provider: Arc::new(OfflineProvider),
+            universe: one_issuer().into(),
+            index: Symbol::parse("^JKSE").unwrap(),
+            quote_slots: Arc::new(Semaphore::new(1)),
+            history_slots: Arc::new(Semaphore::new(1)),
+            market: Arc::new(Mutex::new(SnapshotCache::default())),
+        };
+        let fixture = AppState {
+            provider: Arc::new(Fixture(0.into(), true)),
+            ..state.clone()
+        };
+        let (id, original) = equity_snapshot(&fixture).await.unwrap();
+        state.market.lock().await.retry_at = None;
+        let (fallback_id, fallback) = equity_snapshot(&state).await.unwrap();
+        assert_eq!(id, fallback_id);
+        assert_eq!(original.fetched_at, fallback.fetched_at);
+        assert!(fallback.cached && fallback.stale);
+        assert_eq!(fallback.stale_reason, Some(StaleReason::FetchFailed));
+    }
+
+    #[tokio::test]
+    async fn screen_shares_quotes_and_pins_pages() {
+        let provider = Arc::new(Fixture(0.into(), true));
+        let app = router(
+            provider.clone(),
+            universe::load(None).unwrap().into_iter().take(2).collect(),
+            vec![],
+        );
+        let ((_, market), (status, screen)) = tokio::join!(
+            request(app.clone(), "/api/market"),
+            request(
+                app.clone(),
+                "/api/screen?filter=price%3E100,chg%3E0&limit=1"
+            )
+        );
+        assert_eq!(market["schema"], SCHEMA_MARKET);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(screen["schema"], "idx.screen-page.v1");
+        assert_eq!(screen["data"]["total_matches"], 2);
+        assert_eq!(screen["data"]["next_offset"], 1);
+        let snapshot = screen["data"]["snapshot"].as_str().unwrap();
+        let (status, second) = request(
+            app.clone(),
+            &format!("/api/screen?limit=1&offset=1&snapshot={snapshot}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(
+            screen["data"]["rows"][0]["symbol"],
+            second["data"]["rows"][0]["symbol"]
+        );
+        assert_eq!(
+            request(app.clone(), "/api/screen?offset=1&snapshot=old")
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        let (_, empty) = request(app.clone(), "/api/screen?filter=pe%3E0").await;
+        assert_eq!(empty["data"]["total_matches"], 0);
+        for q in [
+            "filter=roe%3E0",
+            "filter=price%3ENaN",
+            "limit=101",
+            "offset=1",
+        ] {
+            assert_eq!(
+                request(app.clone(), &format!("/api/screen?{q}")).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(provider.0.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(call("/api/screen").await.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]

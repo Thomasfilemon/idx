@@ -1,3 +1,4 @@
+import { initScreener } from "./screener.mjs";
 import { createApi } from "./api.mjs";
 import { createFormatting } from "./format.mjs";
 import { createI18n } from "./i18n.mjs";
@@ -20,6 +21,10 @@ export function initDashboard({ document, fetch, storage }) {
   const { tr } = i18n;
   const metaState = createPanelStatus({ tr, date: formatting.date });
   const context = { document, api, formatting, i18n, tr, metaState };
+  if (page === "screen") {
+    initScreener(context);
+    return;
+  }
   if (page === "landing") {
     i18n.bind(() => {});
     return;
