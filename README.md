@@ -38,7 +38,10 @@ fetch timestamps, and counts of stale and retained values for each field. Market
 minutes and the remaining supplementary fields after 12 hours. A carried-forward observation keeps
 its original timestamp and is flagged as retained and stale. The existing MSN market list fills
 missing market caps for matching currencies when its update is from the latest completed session
-or later. A failed enrichment leaves the available market and Screener data usable. Filters and pagination keep using the
+or later. Its quote record time does not establish the cap valuation date, so these caps have
+unverified valuation times and are shown as stale supplementary data. Yahoo's explicit trailing
+annual dividend yield is used for the Screener dividend filter. A failed enrichment leaves the available
+market and Screener data usable. Filters and pagination keep using the
 immutable snapshot associated with the supplied snapshot ID.
 
 ### Local setup and checks

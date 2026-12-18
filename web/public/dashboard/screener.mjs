@@ -81,7 +81,7 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
       }
       coverage.textContent = [
         counts.length && tr("Cakupan data ", "Field coverage ") + counts.join(" · "),
-        staleCounts.length && tr("Data tambahan dari pengambilan sebelumnya ", "Older supplementary values ") + staleCounts.join(" · "),
+        staleCounts.length && tr("Data tambahan lama atau tanpa waktu acuan pasti ", "Older supplementary values or unverified data times ") + staleCounts.join(" · "),
       ].filter(Boolean).join(" | ");
     }
     if (data.unavailable_fields?.length) {

@@ -519,7 +519,11 @@ async fn market_overview_inner(
     let screen_rows = if allow_fallback {
         out.data
             .iter()
-            .map(|q| scr::row_from_quote(q, names.get(&q.symbol).copied().flatten()))
+            .map(|q| {
+                let mut row = scr::row_from_quote(q, names.get(&q.symbol).copied().flatten());
+                row.dividend_yield_pct = q.trailing_dividend_yield_pct;
+                row
+            })
             .collect()
     } else {
         Vec::new()

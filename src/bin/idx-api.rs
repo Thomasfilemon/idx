@@ -59,7 +59,8 @@ struct FieldObservation {
     // Conservative lower bound when upstream batches have different fetch times.
     fetched_at: DateTime<Utc>,
     source: String,
-    source_as_of: Option<DateTime<Utc>>,
+    source_record_updated_at: Option<DateTime<Utc>>,
+    as_of_unverified: bool,
     retained: bool,
     #[serde(skip)]
     upstream_stale: bool,
@@ -70,8 +71,9 @@ struct FieldFreshness {
     sources: BTreeSet<String>,
     oldest_fetched_at: Option<DateTime<Utc>>,
     newest_fetched_at: Option<DateTime<Utc>>,
-    oldest_source_as_of: Option<DateTime<Utc>>,
-    newest_source_as_of: Option<DateTime<Utc>>,
+    oldest_source_record_update: Option<DateTime<Utc>>,
+    newest_source_record_update: Option<DateTime<Utc>>,
+    as_of_unverified: usize,
     stale: usize,
     retained: usize,
 }
@@ -88,16 +90,17 @@ impl FieldFreshness {
             self.newest_fetched_at
                 .map_or(at, |previous| previous.max(at)),
         );
-        if let Some(as_of) = observation.source_as_of {
-            self.oldest_source_as_of = Some(
-                self.oldest_source_as_of
+        if let Some(as_of) = observation.source_record_updated_at {
+            self.oldest_source_record_update = Some(
+                self.oldest_source_record_update
                     .map_or(as_of, |previous| previous.min(as_of)),
             );
-            self.newest_source_as_of = Some(
-                self.newest_source_as_of
+            self.newest_source_record_update = Some(
+                self.newest_source_record_update
                     .map_or(as_of, |previous| previous.max(as_of)),
             );
         }
+        self.as_of_unverified += usize::from(observation.as_of_unverified);
         self.stale += usize::from(stale);
         self.retained += usize::from(observation.retained);
     }
@@ -663,7 +666,10 @@ fn fill_market_caps(
             FieldObservation {
                 fetched_at: caps.fetched_at,
                 source: cap.source.into(),
-                source_as_of: Some(cap.updated_at),
+                // The timestamp applies to the entire quote record. MSN
+                // can report capitalization based on a previous close.
+                source_record_updated_at: Some(cap.updated_at),
+                as_of_unverified: true,
                 retained: false,
                 upstream_stale: caps.stale,
             },
@@ -701,7 +707,8 @@ fn retain_supplementary(
                     metadata[$index] = Some(FieldObservation {
                         fetched_at: envelope.fetched_at,
                         source: source.into(),
-                        source_as_of: None,
+                        source_record_updated_at: None,
+                        as_of_unverified: false,
                         retained: false,
                         upstream_stale: envelope.stale,
                     });
@@ -746,7 +753,8 @@ fn freshness(
                 .get(&row.symbol)
                 .cloned()
                 .unwrap_or_else(|| envelope.provider.clone()),
-            source_as_of: None,
+            source_record_updated_at: None,
+            as_of_unverified: false,
             retained: false,
             upstream_stale: envelope.stale,
         };
@@ -763,6 +771,7 @@ fn freshness(
         for ((key, ttl), field) in SUPPLEMENTARY.into_iter().zip(fields) {
             if let Some(field) = field {
                 let stale = field.retained
+                    || field.as_of_unverified
                     || field.upstream_stale
                     || (now - field.fetched_at)
                         .to_std()
@@ -1915,7 +1924,11 @@ mod tests {
             [Some(123.0), Some(999.0), None, None]
         );
         assert_eq!(metadata.len(), 1);
-        assert_eq!(metadata[&rows[0].symbol].source_as_of, Some(update));
+        assert!(metadata[&rows[0].symbol].as_of_unverified);
+        assert_eq!(
+            metadata[&rows[0].symbol].source_record_updated_at,
+            Some(update)
+        );
     }
 
     #[tokio::test]
