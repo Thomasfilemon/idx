@@ -43,7 +43,7 @@
             <option value="price" selected data-en="Price">Harga</option>
             <option value="chg" data-en="Change">Perubahan</option>
             <option value="volume" disabled data-en="Average volume">Volume rata-rata</option>
-            <option value="pe">P/E</option><option value="div">Dividend yield</option>
+            <option value="pe" disabled>P/E</option><option value="div" disabled>Dividend yield</option>
           </select></label>
           <label><span data-en="Direction">Arah</span><select name="direction">
             <option value="desc" data-en="Descending">Menurun</option>
@@ -176,7 +176,7 @@
                   <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
                   <input id="explorer-search" placeholder="Ticker atau nama perusahaan" data-en-placeholder="Ticker or company name" autocomplete="off">
                 </div></div>
-                <div><label for="explorer-sort" data-en="Sort by">Urutkan</label><select id="explorer-sort"><option value="symbol">Ticker A–Z</option><option value="change_pct" data-en="Highest % change">Perubahan % tertinggi</option><option value="volume" disabled data-en="Highest volume">Volume tertinggi</option><option value="price" data-en="Highest price">Harga tertinggi</option></select></div>
+                <div><label for="explorer-sort" data-en="Sort by">Urutkan</label><select id="explorer-sort"><option value="symbol">Ticker A–Z</option><option value="change_pct" data-en="Highest % change">Perubahan % tertinggi</option><option value="volume" data-en="Highest volume">Volume tertinggi</option><option value="price" data-en="Highest price">Harga tertinggi</option></select></div>
               </div>
               <div id="stocks" class="stocks" aria-label="Saham dalam watchlist" data-en-aria-label="Stocks in the watchlist"></div>
               <p id="empty" class="empty-state" role="status"></p>
