@@ -3,7 +3,7 @@ name: Deploy IDX Dashboard
 on:
   workflow_dispatch:
   push:
-    branches: [development, main]
+    branches: [main]
     paths:
       - 'web/public/dashboard.html'
       - 'web/public/dashboard.css'
@@ -26,8 +26,8 @@ concurrency:
 
 jobs:
   deploy:
-    # Until cutover, only development may publish to the single Pages site.
-    if: github.ref_name == (vars.PAGES_DEPLOY_BRANCH || 'development')
+    # The only Pages site is production. Other branches cannot publish it.
+    if: github.ref == 'refs/heads/main'
     name: Publish dashboard
     runs-on: ubuntu-latest
     environment:

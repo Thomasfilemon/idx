@@ -87,8 +87,9 @@ return 504 `timeout`. Internal/configuration errors during requests return 500
 `internal`.
 
 The API allows four concurrent quote calls and one full market refresh. It
-reuses the provider cache and holds the assembled market result for 60 seconds,
-or a refresh error for five seconds. Each provider operation has a 25-second
+reuses the provider cache and checks the assembled snapshot after three minutes in regular
+trading or 15 minutes outside it. Refresh errors are cached for one minute, or 15 minutes
+outside trading when a usable snapshot remains. Each provider operation has a 25-second
 API deadline, in addition to the existing network timeout. The single instance shares a 120-request/60-second fixed window across API callers.
 Exhaustion returns 429 with Retry-After. Up to 12 API calls are admitted at once,
 including market waiters. History allows two concurrent provider calls.
@@ -194,34 +195,48 @@ are measured in weeks. Historical weekly completeness is based on provider
 bars, since the verified exchange calendar only covers 2026–2027. The
 provider's coverage and listing history bound available pages.
 
-## Quote screener (Phase 4.2)
+## Snapshot freshness
 
-```sh
-curl -G 'http://127.0.0.1:8000/api/screen' \
-  --data-urlencode 'filter=mcap>=10T,pe>0,pe<=15' \
-  --data-urlencode 'sort=mcap'
-```
+Market and private Screener share an on-demand snapshot and one refresh.
+A failed refresh can serve the last usable snapshot with its original
+provider, fetch and trade timestamps and an explicit stale marker.
 
-`idx.screen-page.v1` contains a quote snapshot ID, market data and fetch
-timestamps, freshness, universe size, quote coverage, total matches, rows and
-the next offset. Supported keys are `price`, `chg` (percent), `mcap`, `volume`
-(three-month average share volume, matching CLI), `pe` (trailing) and `div`
-(dividend yield percent). Filters combine with AND, up to eight clauses.
-Sort defaults to descending price, with ticker breaking ties. Missing
-data does not match numeric filters and sorts last. Page size defaults to 25
-and is limited to 100. Pass `snapshot` with the next `offset`. HTTP 409 means
-the current snapshot changed, so restart at page one.
+| State | Serving boundary |
+| --- | --- |
+| Regular trading | Observations become delayed after five minutes and normally expire after 15. The morning opening grace can use the previous completed close. The afternoon grace requires an observation from the current day. |
+| Lunch or closing break | An observation from the current trading date can be served until the next session boundary. |
+| Closed | The most recent completed trading day's observation must have reached 15:49 WIB. It expires when the next trading day opens or after seven calendar days, whichever comes first. This cutoff does not certify settlement or post-close corrections. |
+| Unknown calendar | Data is marked delayed and expires after 15 minutes. |
 
-Market Overview and unpinned screener requests share one refresh through the
-regular provider chain. A pinned page reads only its snapshot. After a failed
-refresh, both endpoints retain their last usable snapshot with a stale marker
-and a five-second retry cooldown. Without a usable snapshot, the request
-returns an error. A successful refresh can expire the previous page ID.
+Missing and unexpectedly future-dated timestamps cannot establish freshness.
+An expired Market or unpinned Screener request returns HTTP 503 if there
+is no eligible update. A pinned request returns HTTP 409 after hard expiry
+or snapshot replacement. Market retrieves and checks IHSG independently.
+The browser drops displayed values when their serving window expires.
 
-`field_coverage` counts usable numeric values per field across all quoted rows
-before filtering. `unavailable_fields` lists requested filter or sort keys that
-have zero coverage. Such requests return an empty page with this explicit
-reason. Invalid or missing values remain null when displayed. Negative daily
-change and zero traded volume or yield are valid; non-positive P/E, price, and
-market cap are unavailable for ranking and filtering. The screener does not
-fetch per-issuer financials or histories.
+REST uses Yahoo rich quotes first. Chart calls target unresolved symbols
+when fallback is eligible. The per-refresh budget can be set with
+IDX_API_MARKET_REQUEST_BUDGET. MSN bulk remains a candidate under review
+and has not been added to the REST snapshot route.
+
+## Stock Screener preview (Phase 4.2)
+
+Public requests receive HTTP 404 with the screen_disabled code. To configure
+an authorized private staging preview, store a SHA-256 digest of a securely
+generated 64-hex-character bearer in IDX_API_SCREEN_PREVIEW_SHA256. Send the
+bearer in the Authorization header over HTTPS. The public browser app never
+holds it and preview responses are private and non-cacheable.
+
+The idx.screen-page.v1 response retains its snapshot ID, provider and fetch
+time, coverage and offset. Price is in IDR and daily change is a percentage.
+Market cap, trailing P/E, trailing dividend yield and three-month average
+volume stay null and unavailable for filtering and sorting. Requests using
+those keys return an empty page with the explicit unavailable_fields list.
+Quote timestamps and source names are attached by symbol.
+
+Sort defaults to descending price and uses ticker to break ties. Use the
+same filter, sort, direction, snapshot and next offset to fetch another
+page. A pinned page does not start a refresh. Public enablement requires
+verified data rights and separate review.
+
+See the [Phase 4.2 rollout and rollback checklist](assessments/phase42-release-candidate.md).

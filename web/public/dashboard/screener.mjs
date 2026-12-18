@@ -1,16 +1,18 @@
+import { watchSnapshotFreshness } from "./api.mjs";
+
 const PAGE_SIZE = 25;
+const PREVIEW_FIELDS = ["price", "chg"];
 
 export function screenParams(values) {
   const filters = [];
-  for (const key of ["price", "chg", "mcap", "volume", "pe", "div"]) {
+  for (const key of PREVIEW_FIELDS) {
     const value = values.get(key);
-    if (value == null || value === "") continue;
-    if (key === "pe") filters.push("pe>0", "pe<=" + value);
-    else filters.push(key + ">=" + value);
+    if (value != null && value !== "") filters.push(key + ">=" + value);
   }
+  const sort = values.get("sort");
   return new URLSearchParams({
     filter: filters.join(","),
-    sort: values.get("sort") || "price",
+    sort: PREVIEW_FIELDS.includes(sort) ? sort : "price",
     ascending: String(values.get("direction") === "asc"),
     limit: String(PAGE_SIZE),
   });
@@ -28,21 +30,33 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
   let controller;
   let loading = false;
   let error = 0;
+  let stopFreshnessWatch = () => {};
 
   function render() {
+    if (page?.data.valid_until && Date.parse(page.data.valid_until) <= Date.now()) {
+      page = null;
+      error = 409;
+    }
     const data = page?.data;
     prev.disabled = loading || !data || offset === 0;
     next.disabled = loading || data?.next_offset == null;
     const status = $("screen-status");
+    const coverage = $("screen-coverage");
     results.replaceChildren();
+    coverage.replaceChildren();
     if (loading) {
       status.textContent = tr("Memuat penyaring saham…", "Loading screener…");
       return;
     }
     if (error) {
-      status.textContent = error === 409
-        ? tr("Snapshot sudah berubah. Terapkan filter lagi untuk memuat halaman pertama.", "Snapshot changed. Apply filters again to load the first page.")
-        : tr("Data penyaring belum tersedia. Coba lagi.", "Screener data is unavailable. Try again.");
+      if (error === 404) {
+        for (const control of form.elements) control.disabled = true;
+        status.textContent = tr("Penyaring saham masih dalam pratinjau terbatas.", "Stock Screener is in limited preview.");
+      } else {
+        status.textContent = error === 409
+          ? tr("Snapshot sudah berubah atau kedaluwarsa. Terapkan filter lagi untuk memuat halaman pertama.", "Snapshot changed or expired. Apply filters again to load the first page.")
+          : tr("Data penyaring yang masih berlaku belum tersedia. Coba lagi.", "A usable Screener snapshot is unavailable. Try again.");
+      }
       return;
     }
     if (!data) return;
@@ -52,13 +66,13 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
     );
     status.textContent = [
       summary, page.provider,
-      page.stale ? tr("Snapshot lama", "Stale snapshot") : "",
+      page.stale || Date.parse(data.fresh_until) <= Date.now() ? tr("Snapshot lama", "Stale snapshot")
+        : data.snapshot_status === "last_session" ? tr("Data sesi terakhir", "Last session data")
+          : data.snapshot_status === "session_break" ? tr("Data sebelum jeda sesi", "Data before the session break") : "",
       page.warnings?.length ? tr("Data mungkin tidak lengkap", "Data may be incomplete") : "",
       tr("Waktu data", "Data as of") + " " + formatting.date(data.as_of),
       tr("Diambil", "Fetched") + " " + formatting.date(page.fetched_at),
     ].filter(Boolean).join(" · ");
-    const coverage = $("screen-coverage");
-    coverage.replaceChildren();
     if (data.field_coverage) {
       const counts = [];
       const staleCounts = [];
@@ -66,8 +80,8 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
       for (const option of sort.options) {
         const count = data.field_coverage[option.value];
         const input = form.elements.namedItem(option.value);
-        option.disabled = count === 0;
-        input.disabled = count === 0;
+        option.disabled = !PREVIEW_FIELDS.includes(option.value) || count === 0;
+        input.disabled = option.disabled;
         if (count != null && count < data.quoted) {
           counts.push(option.textContent + " " + count + "/" + data.quoted);
         }
@@ -104,6 +118,9 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
       for (const value of [row.price, row.change_pct, row.market_cap, row.avg_volume_3m, row.pe_trailing, row.dividend_yield_pct]) {
         const cell = document.createElement("td");
         cell.textContent = Number.isFinite(value) ? format.format(value) : "—";
+        if (Number.isFinite(value) && data.quote_times?.[row.symbol]) {
+          cell.title = [data.quote_sources?.[row.symbol], formatting.date(data.quote_times[row.symbol])].filter(Boolean).join(" · ");
+        }
         trEl.append(cell);
       }
       results.append(trEl);
@@ -128,6 +145,8 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
       if (controller !== request) return;
       page = body;
       offset = target;
+      stopFreshnessWatch();
+      stopFreshnessWatch = watchSnapshotFreshness(body.data, render);
     } catch (cause) {
       if (controller !== request) return;
       page = null;

@@ -34,15 +34,15 @@
         <form id="screen-form" class="screen-controls">
           <label><span data-en="Minimum price (IDR)">Harga minimum (IDR)</span><input name="price" type="number" min="0" step="any"></label>
           <label><span data-en="Minimum change (%)">Perubahan minimum (%)</span><input name="chg" type="number" step="any"></label>
-          <label><span data-en="Minimum market cap (IDR)">Kapitalisasi minimum (IDR)</span><input name="mcap" type="number" min="0" step="any"></label>
-          <label><span data-en="Minimum average volume (3 months)">Volume rata-rata minimum (3 bulan)</span><input name="volume" type="number" min="0" step="1"></label>
-          <label><span data-en="Maximum positive trailing P/E">P/E trailing positif maksimum</span><input name="pe" type="number" min="0" step="any"></label>
-          <label><span data-en="Minimum dividend yield (%)">Dividend yield minimum (%)</span><input name="div" type="number" min="0" step="any"></label>
+          <label><span data-en="Minimum market cap (IDR)">Kapitalisasi minimum (IDR)</span><input name="mcap" disabled aria-describedby="screen-scope" type="number" min="0" step="any"></label>
+          <label><span data-en="Minimum average volume (3 months)">Volume rata-rata minimum (3 bulan)</span><input name="volume" disabled aria-describedby="screen-scope" type="number" min="0" step="1"></label>
+          <label><span data-en="Maximum positive trailing P/E">P/E trailing positif maksimum</span><input name="pe" disabled aria-describedby="screen-scope" type="number" min="0" step="any"></label>
+          <label><span data-en="Minimum dividend yield (%)">Dividend yield minimum (%)</span><input name="div" disabled aria-describedby="screen-scope" type="number" min="0" step="any"></label>
           <label><span data-en="Sort by">Urutkan menurut</span><select name="sort">
-            <option value="mcap" data-en="Market cap">Kapitalisasi pasar</option>
+            <option value="mcap" disabled data-en="Market cap">Kapitalisasi pasar</option>
             <option value="price" selected data-en="Price">Harga</option>
             <option value="chg" data-en="Change">Perubahan</option>
-            <option value="volume" data-en="Average volume">Volume rata-rata</option>
+            <option value="volume" disabled data-en="Average volume">Volume rata-rata</option>
             <option value="pe">P/E</option><option value="div">Dividend yield</option>
           </select></label>
           <label><span data-en="Direction">Arah</span><select name="direction">
@@ -51,6 +51,7 @@
           </select></label>
           <button class="btn btn-primary" type="submit" data-en="Apply filters">Terapkan filter</button>
         </form>
+        <p id="screen-scope" data-en="The limited preview supports price and daily change. Financial filters and sorting remain disabled while their data is unverified.">Pratinjau terbatas mendukung harga dan perubahan harian. Filter dan pengurutan finansial dinonaktifkan selama datanya belum terverifikasi.</p>
         <p id="screen-status" role="status"></p>
         <p id="screen-coverage"></p>
         <div class="screen-table-wrap" tabindex="0" role="region" aria-label="Hasil penyaringan" data-en-aria-label="Screen results">
@@ -175,7 +176,7 @@
                   <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
                   <input id="explorer-search" placeholder="Ticker atau nama perusahaan" data-en-placeholder="Ticker or company name" autocomplete="off">
                 </div></div>
-                <div><label for="explorer-sort" data-en="Sort by">Urutkan</label><select id="explorer-sort"><option value="symbol">Ticker A–Z</option><option value="change_pct" data-en="Highest % change">Perubahan % tertinggi</option><option value="volume" data-en="Highest volume">Volume tertinggi</option><option value="price" data-en="Highest price">Harga tertinggi</option></select></div>
+                <div><label for="explorer-sort" data-en="Sort by">Urutkan</label><select id="explorer-sort"><option value="symbol">Ticker A–Z</option><option value="change_pct" data-en="Highest % change">Perubahan % tertinggi</option><option value="volume" disabled data-en="Highest volume">Volume tertinggi</option><option value="price" data-en="Highest price">Harga tertinggi</option></select></div>
               </div>
               <div id="stocks" class="stocks" aria-label="Saham dalam watchlist" data-en-aria-label="Stocks in the watchlist"></div>
               <p id="empty" class="empty-state" role="status"></p>

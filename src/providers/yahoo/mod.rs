@@ -31,7 +31,9 @@ use futures::{stream, StreamExt};
 use tokio::sync::Semaphore;
 
 use crate::error::{IdxError, Result};
-use crate::http::{in_request_group, quote_fallback_allowed, Fetched, Fetcher, RequestGroup};
+use crate::http::{
+    in_request_group, is_market_refresh, quote_fallback_allowed, Fetched, Fetcher, RequestGroup,
+};
 use crate::model::{
     DividendHistory, Earnings, Financials, Fundamentals, History, Interval, Period, Profile, Quote,
     StaleReason, StatementPeriod, Symbol,
@@ -209,7 +211,13 @@ impl Yahoo {
                 format!("quote endpoint returned HTTP {}", fetched.status),
             ));
         }
-        let quotes = parse_v7_quotes(&fetched.body)?;
+        let mut quotes = parse_v7_quotes(&fetched.body)?;
+        if is_market_refresh() {
+            let mut seen = std::collections::HashSet::new();
+            quotes.retain(|quote| {
+                symbols.contains(&quote.symbol) && seen.insert(quote.symbol.clone())
+            });
+        }
         let mut warnings = Vec::new();
         for s in symbols {
             if !quotes.iter().any(|q| &q.symbol == s) {
@@ -258,6 +266,10 @@ impl Yahoo {
         let mut first_err: Option<IdxError> = None;
         for (sym, r) in symbols.iter().zip(results) {
             match r {
+                Ok(q) if q.data.symbol != *sym => {
+                    out.warnings
+                        .push(format!("chart returned an unexpected symbol for {sym}"));
+                }
                 Ok(q) => {
                     out.absorb(&q);
                     out.data.push(q.data);
@@ -327,8 +339,47 @@ impl Provider for Yahoo {
 
     async fn quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
         match self.quotes_v7(symbols).await {
+            Ok(mut rich) if is_market_refresh() && quote_fallback_allowed() => {
+                let unresolved: Vec<_> = symbols
+                    .iter()
+                    .filter(|symbol| {
+                        !rich.data.iter().any(|quote| {
+                            &quote.symbol == *symbol
+                                && quote
+                                    .price
+                                    .is_some_and(|price| price.is_finite() && price > 0.0)
+                                && quote.change_pct.is_some_and(f64::is_finite)
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if unresolved.is_empty() {
+                    return Ok(rich);
+                }
+                if let Ok(chart) = self.quotes_chart(&unresolved).await {
+                    rich.absorb(&chart);
+                    for quote in chart.data {
+                        if let Some(existing) =
+                            rich.data.iter_mut().find(|row| row.symbol == quote.symbol)
+                        {
+                            // Replace the incomplete quote as a single source record.
+                            if quote.price.is_some() && quote.change_pct.is_some() {
+                                *existing = quote;
+                            }
+                        } else {
+                            rich.data.push(quote);
+                        }
+                    }
+                }
+                Ok(rich)
+            }
             Ok(q) => Ok(q),
-            Err(e) if matches!(e, IdxError::NotFound(_)) || !quote_fallback_allowed() => Err(e),
+            Err(e)
+                if !quote_fallback_allowed()
+                    || (matches!(e, IdxError::NotFound(_)) && !is_market_refresh()) =>
+            {
+                Err(e)
+            }
             Err(e) => {
                 tracing::info!(error = %e, "yahoo quote endpoint failed, falling back to chart");
                 let mut fallback = match self.quotes_chart(symbols).await {
@@ -608,6 +659,25 @@ mod tests {
         assert_eq!(backend.call_count(), 3);
         assert!(provider.quotes(&symbols).await.is_err());
         assert_eq!(backend.call_count(), 3);
+    }
+
+    #[tokio::test]
+    async fn market_only_fetches_charts_for_gaps_in_a_successful_rich_batch() {
+        let be = session_routes(FixtureBackend::new())
+            .route("v7/finance/quote", 200, V7_PARTIAL)
+            .route(
+                "chart/TLKM.JK",
+                404,
+                include_str!("../../../tests/fixtures/yahoo/chart_not_found.json"),
+            );
+        let (provider, calls, _dir) = yahoo(be, CacheMode::Normal);
+        let symbols = syms(&["BBCA", "TLKM"]);
+        let (result, stats) = crate::http::track_refresh(10, true, provider.quotes(&symbols)).await;
+        assert_eq!(result.unwrap().data[0].symbol.as_str(), "BBCA");
+        assert_eq!(stats.rich_quote, 1);
+        assert_eq!(stats.chart_quote, 1);
+        assert_eq!(calls.calls_matching("chart/BBCA.JK"), 0);
+        assert_eq!(calls.calls_matching("chart/TLKM.JK"), 1);
     }
 
     #[tokio::test]

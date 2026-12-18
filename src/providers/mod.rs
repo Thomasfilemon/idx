@@ -441,7 +441,9 @@ impl Provider for Chain {
     }
 
     async fn quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
-        if !crate::http::quote_fallback_allowed() {
+        // The board requires a comparable universe. The generic CLI fallback
+        // to MSN resolves one identifier at a time and mixes quote semantics.
+        if crate::http::is_market_refresh() {
             if let Some(primary) = self.providers.first() {
                 return primary.quotes(symbols).await;
             }

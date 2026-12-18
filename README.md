@@ -24,25 +24,18 @@ GitHub Pages serves static HTML, shared CSS and native JavaScript modules. The b
 
 Indicators use the provider close on eligible, completed trading sessions. Maximum available daily source history is requested for warm-up. Results are calculated before cropping to the visual range. SMA20/50/200 and EMA20 require 20/50/200 and 20 observations respectively. Wilder RSI14 requires 15 closes and returns 100 on a flat series. MACD(12,26,9) starts at 35 observations for CLI/MCP compatibility. Verified missing sessions reset the window. The verified calendar covers 2026–2027; earlier daily indicators use provider-reported observations. Daily ranges set the initial viewport, with earlier observations available through cursor pagination. ALL uses provider-reported weekly closes and the same indicator math, with warm-up before pagination and a conservative provisional current week. Weekly historical completeness is provider-reported.
 
-Market and Screener share an on-demand snapshot. The API checks for an update after three minutes
-during regular trading and 15 minutes outside regular trading. With a usable snapshot, the expensive
-chart fallback is eligible every 15 minutes during trading and hourly when closed. During an outage
-the API can serve the last snapshot with `stale: true`. A cold instance can use the chart fallback
-to build its first snapshot. To change the per-refresh limit on upstream backend attempts, set
-`IDX_API_MARKET_REQUEST_BUDGET` to a positive integer. The default leaves room for one chart per
-symbol, two attempts per rich quote batch, two cookie/crumb exchanges, and one optional
-MSN bulk market cap lookup.
+Market Overview uses one on-demand snapshot with a three-minute refresh interval during regular
+trading and 15 minutes outside it. The API preserves source timestamps when serving a last-known
+snapshot and applies a hard age limit at every read. Active snapshots become delayed after five
+minutes and normally expire after 15 minutes. Outside trading, the verified exchange calendar
+determines whether the last completed session is still usable. See the [freshness and rollout
+contract](docs/thomas-lab.md#snapshot-freshness).
 
-Screener `field_coverage` counts usable values. Its `field_freshness` exposes source names, conservative
-fetch timestamps, and counts of stale and retained values for each field. Market cap ages after 30
-minutes and the remaining supplementary fields after 12 hours. A carried-forward observation keeps
-its original timestamp and is flagged as retained and stale. The existing MSN market list fills
-missing market caps for matching currencies when its update is from the latest completed session
-or later. Its quote record time does not establish the cap valuation date, so these caps have
-unverified valuation times and are shown as stale supplementary data. Yahoo's explicit trailing
-annual dividend yield is used for the Screener dividend filter. A failed enrichment leaves the available
-market and Screener data usable. Filters and pagination keep using the
-immutable snapshot associated with the supplied snapshot ID.
+The private Screener preview supports price and daily change. Public access is disabled.
+Supplementary valuation, yield and average-volume filters and sorting are disabled pending
+verification of definitions, freshness, coverage and usage permissions. The preview shares the
+Market Overview snapshot and returns IDR observations from its session with per-row quote
+timestamps and sources. [Preview API](docs/thomas-lab.md#stock-screener-preview-phase-42)
 
 ### Local setup and checks
 

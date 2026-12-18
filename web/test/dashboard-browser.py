@@ -53,6 +53,7 @@ def smoke(browser, name, width, screenshots):
     page.on("pageerror", lambda error: errors.append(str(error)))
     market_requests = 0
     quote_requests = 0
+    screen_public = False
     older_responses = []
 
     def serve(route):
@@ -60,6 +61,9 @@ def smoke(browser, name, width, screenshots):
         url = route.request.url
         cors = {"Access-Control-Allow-Origin": SITE}
         if url.startswith(f"{API}/api/screen?"):
+            if screen_public:
+                route.fulfill(status=404, headers=cors, json={"error": {"code": "screen_disabled"}})
+                return
             params = parse_qs(urlsplit(url).query)
             if params.get("offset") == ["25"]:
                 assert params.get("snapshot") == ["fixture-1"]
@@ -380,6 +384,11 @@ def smoke(browser, name, width, screenshots):
     page.locator('#screen-form [name="price"]').fill("100")
     page.get_by_role("button", name="Terapkan filter").click()
     expect(page.locator("#screen-status")).to_contain_text("0 hasil")
+    screen_public = True
+    page.reload()
+    expect(page.locator("#screen-status")).to_contain_text("pratinjau terbatas")
+    expect(page.locator('#screen-form input[name="price"]')).to_be_disabled()
+    expect(page.locator('#screen-form option[value="mcap"]')).to_be_disabled()
     assert page.locator("body").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
     assert not errors, errors
     page.close()

@@ -381,6 +381,8 @@ pub struct MarketWithMoverFallback {
     pub losers_fallback: bool,
     pub screen_rows: Vec<ScreenRow>,
     pub screen_sources: std::collections::BTreeMap<Symbol, String>,
+    pub quote_times: std::collections::BTreeMap<Symbol, chrono::DateTime<chrono::FixedOffset>>,
+    pub index_as_of: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 /// REST board: rank traded quotes from the same snapshot if missing market
@@ -458,12 +460,14 @@ async fn market_overview_inner(
     );
     let mut out = quotes?;
     let mut index_row = None;
+    let mut index_as_of = None;
     let mut market_state = None;
     match index_q {
         Ok(s) => {
             out.absorb(&s);
             if let Some(q) = s.data.first() {
                 market_state = q.market_state.clone();
+                index_as_of = q.market_time;
                 index_row = Some(MarketRow::from_quote(q, None));
             }
         }
@@ -476,7 +480,12 @@ async fn market_overview_inner(
         .filter(|q| q.price.is_some() && q.change_pct.is_some())
         .map(|q| MarketRow::from_quote(q, names.get(&q.symbol).copied().flatten()))
         .collect();
-    let as_of = out.data.iter().filter_map(|q| q.market_time).max();
+    let as_of = out
+        .data
+        .iter()
+        .filter(|q| q.price.is_some() && q.change_pct.is_some())
+        .filter_map(|q| q.market_time)
+        .max();
     let chg = |r: &MarketRow| r.change_pct.unwrap_or(0.0);
     let (gainers, gainers_fallback) =
         rank_market_movers(&rows, top, liquid_floor, true, allow_fallback);
@@ -536,12 +545,22 @@ async fn market_overview_inner(
     } else {
         Default::default()
     };
+    let quote_times = if allow_fallback {
+        out.data
+            .iter()
+            .filter_map(|q| q.market_time.map(|at| (q.symbol.clone(), at)))
+            .collect()
+    } else {
+        Default::default()
+    };
     Ok(out.map(|_| MarketWithMoverFallback {
         overview: data,
         gainers_fallback,
         losers_fallback,
         screen_rows,
         screen_sources,
+        quote_times,
+        index_as_of,
     }))
 }
 
