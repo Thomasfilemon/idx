@@ -61,6 +61,7 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
     coverage.replaceChildren();
     if (data.field_coverage) {
       const counts = [];
+      const staleCounts = [];
       const sort = form.elements.namedItem("sort");
       for (const option of sort.options) {
         const count = data.field_coverage[option.value];
@@ -70,13 +71,18 @@ export function initScreener({ document, api, i18n, tr, formatting }) {
         if (count != null && count < data.quoted) {
           counts.push(option.textContent + " " + count + "/" + data.quoted);
         }
+        const stale = data.field_freshness?.[option.value]?.stale;
+        if (stale > 0 && !["price", "chg"].includes(option.value)) {
+          staleCounts.push(option.textContent + " " + stale + "/" + count);
+        }
       }
       if (sort.selectedOptions[0]?.disabled) {
         sort.value = Array.from(sort.options).find(option => !option.disabled)?.value ?? "";
       }
-      coverage.textContent = counts.length
-        ? tr("Cakupan field dalam snapshot — ", "Field coverage in snapshot — ") + counts.join(" · ")
-        : "";
+      coverage.textContent = [
+        counts.length && tr("Cakupan data ", "Field coverage ") + counts.join(" · "),
+        staleCounts.length && tr("Data tambahan dari pengambilan sebelumnya ", "Older supplementary values ") + staleCounts.join(" · "),
+      ].filter(Boolean).join(" | ");
     }
     if (data.unavailable_fields?.length) {
       status.textContent += " · " + tr(

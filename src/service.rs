@@ -319,11 +319,13 @@ pub fn mark_behind(quotes: &mut [Quote], latest: NaiveDate) {
     }
 }
 
+pub const QUOTE_BATCH_SIZE: usize = 150;
+
 /// Quotes for a whole universe in batches. Batches that fail with NotFound
 /// are skipped; any other failure is fatal because the quotes are the base
 /// data. Returns the quotes and the number of symbols that answered.
 pub async fn quotes_all(p: &dyn Provider, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
-    let batches: Vec<&[Symbol]> = symbols.chunks(150).collect();
+    let batches: Vec<&[Symbol]> = symbols.chunks(QUOTE_BATCH_SIZE).collect();
     let results = join_all(batches.iter().map(|b| p.quotes(b))).await;
     let mut out = Sourced::fresh(Vec::<Quote>::new(), p.name());
     out.cached = true;
@@ -378,6 +380,7 @@ pub struct MarketWithMoverFallback {
     pub gainers_fallback: bool,
     pub losers_fallback: bool,
     pub screen_rows: Vec<ScreenRow>,
+    pub screen_sources: std::collections::BTreeMap<Symbol, String>,
 }
 
 /// REST board: rank traded quotes from the same snapshot if missing market
@@ -521,11 +524,20 @@ async fn market_overview_inner(
     } else {
         Vec::new()
     };
+    let screen_sources = if allow_fallback {
+        out.data
+            .iter()
+            .map(|q| (q.symbol.clone(), q.source.clone()))
+            .collect()
+    } else {
+        Default::default()
+    };
     Ok(out.map(|_| MarketWithMoverFallback {
         overview: data,
         gainers_fallback,
         losers_fallback,
         screen_rows,
+        screen_sources,
     }))
 }
 

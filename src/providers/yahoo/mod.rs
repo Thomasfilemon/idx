@@ -23,18 +23,18 @@
 //!
 //! Recorded responses live in `tests/fixtures/yahoo/`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use futures::future::join_all;
+use futures::{stream, StreamExt};
+use tokio::sync::Semaphore;
 
 use crate::error::{IdxError, Result};
-use crate::http::Fetched;
-use crate::http::Fetcher;
+use crate::http::{in_request_group, quote_fallback_allowed, Fetched, Fetcher, RequestGroup};
 use crate::model::{
     DividendHistory, Earnings, Financials, Fundamentals, History, Interval, Period, Profile, Quote,
-    StatementPeriod, Symbol,
+    StaleReason, StatementPeriod, Symbol,
 };
 
 use super::{Provider, Sourced, Ttls};
@@ -60,11 +60,20 @@ const MAX_PERIOD2: u64 = 9_999_999_999;
 pub struct Yahoo {
     fetcher: Arc<Fetcher>,
     ttls: Ttls,
+    session: session::SessionStore,
+    chart_slots: Semaphore,
+    chart_cooldown: Mutex<session::Cooldown>,
 }
 
 impl Yahoo {
     pub fn new(fetcher: Arc<Fetcher>, ttls: Ttls) -> Self {
-        Yahoo { fetcher, ttls }
+        Yahoo {
+            fetcher,
+            ttls,
+            session: session::SessionStore::default(),
+            chart_slots: Semaphore::new(48),
+            chart_cooldown: Mutex::default(),
+        }
     }
 
     pub fn chart_url(symbol: &Symbol, period: Period, interval: Interval) -> String {
@@ -101,60 +110,78 @@ impl Yahoo {
 
     /// GET through the cookie/crumb session. `key` is the URL without the
     /// crumb and doubles as the cache key. A 401/403 refreshes the session once.
-    async fn get_with_session(
-        &self,
-        key: &str,
-        ttl: Duration,
-        what: &str,
-        symbol: &Symbol,
-    ) -> Result<Fetched> {
-        let mut session = quote_session(&self.fetcher, false).await?;
+    async fn get_with_session(&self, key: &str, ttl: Duration) -> Result<Fetched> {
+        if let Some(fresh) = self.fetcher.cached_response(key, ttl, None) {
+            return Ok(fresh);
+        }
         for attempt in 0..2 {
-            let (url, headers) = match &session {
-                Some(s) => (format!("{key}&crumb={}", urlencode(&s.crumb)), s.headers()),
-                None => (key.to_string(), vec![]),
+            let (generation, url, headers) = match self.session.get(&self.fetcher).await {
+                Ok(Some((generation, session))) => (
+                    generation,
+                    format!("{key}&crumb={}", urlencode(&session.crumb)),
+                    session.headers(),
+                ),
+                Ok(None) => (0, key.to_string(), vec![]),
+                Err(error) => return self.cached_after_failure(key, ttl, error),
             };
-            let fetched = match self.fetcher.get(&url, &headers, ttl, Some(key)).await {
-                Ok(f) => f,
-                Err(IdxError::OfflineMiss(_)) => {
-                    return Err(IdxError::OfflineMiss(format!(
-                        "no cached {what} for {symbol}"
-                    )))
+            let fetched = self.fetcher.get(&url, &headers, ttl, Some(key)).await?;
+            match fetched.status {
+                401 | 403 | 429 => {
+                    let retry = attempt == 0 && fetched.status != 429 && !self.fetcher.is_offline();
+                    tracing::info!(target: "idx_provider_status", stage = "yahoo_authenticated_http",
+                        status = fetched.status, retry, "Yahoo authenticated endpoint rejected request");
+                    self.session.reject(generation, !retry, &fetched).await;
+                    if retry {
+                        continue;
+                    }
+                    return self.cached_after_failure(
+                        key,
+                        ttl,
+                        IdxError::provider(
+                            NAME,
+                            format!("authenticated endpoint HTTP {}", fetched.status),
+                        ),
+                    );
                 }
-                Err(e) => return Err(e),
-            };
-            if (fetched.status == 401 || fetched.status == 403)
-                && attempt == 0
-                && !self.fetcher.is_offline()
-            {
-                tracing::info!("yahoo session rejected, refreshing crumb");
-                session = quote_session(&self.fetcher, true).await?;
-                continue;
+                _ => return Ok(fetched),
             }
-            return Ok(fetched);
         }
         unreachable!("loop returns on the second attempt")
+    }
+
+    fn cached_after_failure(&self, key: &str, ttl: Duration, error: IdxError) -> Result<Fetched> {
+        if !quote_fallback_allowed() {
+            return Err(error);
+        }
+        self.fetcher
+            .cached_response(key, ttl, Some(StaleReason::FetchFailed))
+            .map(|mut fetched| {
+                fetched.failure = Some(error.to_string());
+                fetched
+            })
+            .ok_or(error)
     }
 
     async fn quote_summary(&self, symbol: &Symbol, modules: &str, what: &str) -> Result<Fetched> {
         let key = Self::summary_key(symbol, modules);
         let f = self
-            .get_with_session(&key, self.ttls.fundamentals, what, symbol)
-            .await?;
+            .get_with_session(&key, self.ttls.fundamentals)
+            .await
+            .map_err(|error| {
+                if matches!(error, IdxError::OfflineMiss(_)) {
+                    IdxError::OfflineMiss(format!("no cached {what} for {symbol}"))
+                } else {
+                    error
+                }
+            })?;
         match f.status {
             200..=299 => Ok(f),
-            404 => Err(IdxError::NotFound(format!(
-                "{symbol}: {}",
-                parse::chart_error(&f.body)
-            ))),
+            404 => Err(IdxError::NotFound(format!("no {what} for {symbol}"))),
             401 | 403 => Err(IdxError::provider(
                 NAME,
                 "quoteSummary endpoint rejected the session",
             )),
-            s => Err(IdxError::provider(
-                NAME,
-                format!("quoteSummary HTTP {s}: {}", parse::chart_error(&f.body)),
-            )),
+            s => Err(IdxError::provider(NAME, format!("quoteSummary HTTP {s}"))),
         }
     }
 
@@ -170,83 +197,61 @@ impl Yahoo {
     /// Rich quotes via the v7 endpoint (needs a session).
     async fn quotes_v7(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
         let key = Self::quote_cache_key(symbols);
-        let mut session = session::get(&self.fetcher, false).await?;
-
-        for attempt in 0..2 {
-            let (url, headers) = match &session {
-                Some(s) => (format!("{key}&crumb={}", urlencode(&s.crumb)), s.headers()),
-                // Offline with no session: only a cache hit can satisfy this.
-                None => (key.clone(), vec![]),
-            };
-            let fetched = self
-                .fetcher
-                .get(&url, &headers, self.ttls.quote, Some(&key))
-                .await
-                .inspect_err(|err| {
-                    tracing::info!(target: "idx_provider_status",
-                    stage = "yahoo_quote_fetch", kind = err.code(), "Yahoo quote request failed")
-                })?;
-            if !fetched.is_success() {
-                tracing::info!(target: "idx_provider_status",
-                    stage = "yahoo_quote_http", status = fetched.status, "Yahoo quote response rejected");
-            }
-
-            if fetched.status == 401 || fetched.status == 403 {
-                if attempt == 0 && !self.fetcher.is_offline() {
-                    tracing::info!("yahoo session rejected, refreshing crumb");
-                    session = session::get(&self.fetcher, true).await?;
-                    continue;
-                }
-                return Err(IdxError::provider(
-                    NAME,
-                    "quote endpoint rejected the session",
-                ));
-            }
-            if !fetched.is_success() {
-                return Err(IdxError::provider(
-                    NAME,
-                    format!("quote endpoint returned HTTP {}", fetched.status),
-                ));
-            }
-
-            let quotes = parse_v7_quotes(&fetched.body)?;
-            let mut warnings = Vec::new();
-            for s in symbols {
-                if !quotes.iter().any(|q| &q.symbol == s) {
-                    warnings.push(format!("no data for {s}"));
-                }
-            }
-            if quotes.is_empty() {
-                let list: Vec<&str> = symbols.iter().map(Symbol::as_str).collect();
-                return Err(IdxError::NotFound(format!(
-                    "no quotes for {}",
-                    list.join(", ")
-                )));
-            }
-            let mut out = Self::sourced(quotes, &fetched);
-            out.warnings.extend(warnings);
-            return Ok(out);
+        let fetched = in_request_group(
+            RequestGroup::RichQuote,
+            self.get_with_session(&key, self.ttls.quote),
+        )
+        .await?;
+        if !fetched.is_success() {
+            tracing::info!(target: "idx_provider_status", stage = "yahoo_quote_http", status = fetched.status, "Yahoo quote response rejected");
+            return Err(IdxError::provider(
+                NAME,
+                format!("quote endpoint returned HTTP {}", fetched.status),
+            ));
         }
-        unreachable!("loop returns on the second attempt")
+        let quotes = parse_v7_quotes(&fetched.body)?;
+        let mut warnings = Vec::new();
+        for s in symbols {
+            if !quotes.iter().any(|q| &q.symbol == s) {
+                warnings.push(format!("no data for {s}"));
+            }
+        }
+        if quotes.is_empty() {
+            let list: Vec<&str> = symbols.iter().map(Symbol::as_str).collect();
+            return Err(IdxError::NotFound(format!(
+                "no quotes for {}",
+                list.join(", ")
+            )));
+        }
+        let mut out = Self::sourced(quotes, &fetched);
+        out.warnings.extend(warnings);
+        Ok(out)
     }
 
     /// Reduced quotes assembled from the chart endpoint, one request per symbol.
     async fn quotes_chart(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
-        let futs = symbols.iter().map(|s| async move {
-            let url = Self::chart_url(s, Period::D5, Interval::Day1);
-            let f = self.fetcher.get(&url, &[], self.ttls.quote, None).await?;
-            if f.status == 404 {
-                return Err(IdxError::NotFound(format!("{s}")));
-            }
-            if !f.is_success() {
-                return Err(IdxError::provider(
-                    NAME,
-                    format!("chart endpoint HTTP {}", f.status),
-                ));
-            }
-            Ok::<_, IdxError>(Self::sourced(parse_chart_quote(&f.body)?, &f))
-        });
-        let results = join_all(futs).await;
+        let futures: Vec<_> = symbols
+            .iter()
+            .map(|s| async move {
+                let url = Self::chart_url(s, Period::D5, Interval::Day1);
+                let f = in_request_group(
+                    RequestGroup::ChartQuote,
+                    self.get_chart(&url, self.ttls.quote),
+                )
+                .await?;
+                if f.status == 404 {
+                    return Err(IdxError::NotFound(format!("{s}")));
+                }
+                if !f.is_success() {
+                    return Err(IdxError::provider(
+                        NAME,
+                        format!("chart endpoint HTTP {}", f.status),
+                    ));
+                }
+                Ok::<_, IdxError>(Self::sourced(parse_chart_quote(&f.body)?, &f))
+            })
+            .collect();
+        let results: Vec<_> = stream::iter(futures).buffered(24).collect().await;
 
         let mut out = Sourced::fresh(Vec::new(), NAME);
         out.cached = true;
@@ -276,13 +281,42 @@ impl Yahoo {
         }
         Ok(out)
     }
-}
 
-async fn quote_session(fetcher: &Fetcher, refresh: bool) -> Result<Option<session::Session>> {
-    session::get(fetcher, refresh).await.inspect_err(|err| {
-        tracing::info!(target: "idx_provider_status", stage = "yahoo_quote_session",
-            refresh, kind = err.code(), "Yahoo quote session failed");
-    })
+    async fn get_chart(&self, url: &str, ttl: Duration) -> Result<Fetched> {
+        if let Some(fresh) = self.fetcher.cached_response(url, ttl, None) {
+            return Ok(fresh);
+        }
+        let _permit = self
+            .chart_slots
+            .acquire()
+            .await
+            .expect("chart pool stays open");
+        if self.chart_cooldown.lock().unwrap().active() {
+            return self.cached_after_failure(
+                url,
+                ttl,
+                IdxError::provider(NAME, "chart endpoint in cooldown"),
+            );
+        }
+        let result = self.fetcher.get_unless(url, &[], ttl, None, &|response| {
+            if response.status != 429 {
+                return None;
+            }
+            self.chart_cooldown.lock().unwrap().rate_limited(&response.headers);
+            tracing::info!(target: "idx_provider_status", stage = "yahoo_chart_http", status = 429, "Yahoo chart rate limited");
+            Some(IdxError::provider(NAME, "chart endpoint HTTP 429"))
+        }).await;
+        if result
+            .as_ref()
+            .is_ok_and(|fetched| fetched.is_success() && !fetched.cached)
+        {
+            let mut cooldown = self.chart_cooldown.lock().unwrap();
+            if !cooldown.active() {
+                *cooldown = session::Cooldown::default();
+            }
+        }
+        result
+    }
 }
 
 #[async_trait]
@@ -294,7 +328,7 @@ impl Provider for Yahoo {
     async fn quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
         match self.quotes_v7(symbols).await {
             Ok(q) => Ok(q),
-            Err(e @ IdxError::NotFound(_)) => Err(e),
+            Err(e) if matches!(e, IdxError::NotFound(_)) || !quote_fallback_allowed() => Err(e),
             Err(e) => {
                 tracing::info!(error = %e, "yahoo quote endpoint failed, falling back to chart");
                 let mut fallback = match self.quotes_chart(symbols).await {
@@ -329,7 +363,7 @@ impl Provider for Yahoo {
         } else {
             self.ttls.history
         };
-        let f = match self.fetcher.get(&url, &[], ttl, None).await {
+        let f = match self.get_chart(&url, ttl).await {
             Ok(f) => f,
             Err(IdxError::OfflineMiss(_)) => {
                 return Err(IdxError::OfflineMiss(format!(
@@ -522,6 +556,58 @@ mod tests {
 
     fn syms(list: &[&str]) -> Vec<Symbol> {
         list.iter().map(|s| Symbol::parse(s).unwrap()).collect()
+    }
+
+    #[tokio::test]
+    async fn market_budget_and_fallback_policy_bound_request_attempts() {
+        let fixture = FixtureBackend::new()
+            .route_with_headers("fc.yahoo.com", 404, "", &[("set-cookie", "A3=test")])
+            .route_with_headers("getcrumb", 429, "", &[("retry-after", "60")])
+            .route("chart/BBCA.JK", 200, CHART_1MO)
+            .route("chart/ZZZZ.JK", 404, CHART_404);
+        let (provider, backend, _dir) = yahoo(fixture, CacheMode::Normal);
+        let symbols = syms(&["BBCA", "ZZZZ"]);
+        let (cold, attempts) = crate::http::track_refresh(4, true, provider.quotes(&symbols)).await;
+        let rows = cold.unwrap().data;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].market_cap, None);
+        assert_eq!(
+            (
+                attempts.total,
+                attempts.cookie,
+                attempts.crumb,
+                attempts.rich_quote,
+                attempts.chart_quote
+            ),
+            (4, 1, 1, 0, 2)
+        );
+        assert!(!attempts.budget_exhausted);
+
+        let (warm, attempts) =
+            crate::http::track_refresh(1, false, provider.quotes(&symbols)).await;
+        assert!(warm.is_err());
+        assert_eq!(attempts.total, 0);
+        assert_eq!(backend.call_count(), 4);
+
+        let more = syms(&["ZZZZ", "XXXX"]);
+        let (_, attempts) = crate::http::track_refresh(1, true, provider.quotes(&more)).await;
+        assert_eq!(attempts.total, 1);
+        assert!(attempts.budget_exhausted);
+        assert_eq!(backend.call_count(), 5);
+    }
+
+    #[tokio::test]
+    async fn chart_rate_limit_stops_queued_requests_and_respects_retry_after() {
+        let fixture = FixtureBackend::new()
+            .route_with_headers("fc.yahoo.com", 404, "", &[("set-cookie", "A3=test")])
+            .route_with_headers("getcrumb", 429, "", &[("retry-after", "60")])
+            .route_with_headers("chart/", 429, "", &[("retry-after", "120")]);
+        let (provider, backend, _dir) = yahoo(fixture, CacheMode::Normal);
+        let symbols = syms(&["BBCA", "BBRI", "TLKM"]);
+        assert!(provider.quotes(&symbols).await.is_err());
+        assert_eq!(backend.call_count(), 3);
+        assert!(provider.quotes(&symbols).await.is_err());
+        assert_eq!(backend.call_count(), 3);
     }
 
     #[tokio::test]

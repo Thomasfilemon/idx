@@ -423,6 +423,11 @@ impl Provider for Chain {
     }
 
     async fn quotes(&self, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
+        if !crate::http::quote_fallback_allowed() {
+            if let Some(primary) = self.providers.first() {
+                return primary.quotes(symbols).await;
+            }
+        }
         first_ok!(self, p => p.quotes(symbols))
     }
 

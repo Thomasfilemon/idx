@@ -1,5 +1,6 @@
 //! Standalone HTTP API for Thomas IDX Lab.
 use std::{
+    collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant},
@@ -33,8 +34,12 @@ use serde_json::{json, Value};
 use tokio::sync::{Mutex, RwLock, Semaphore};
 
 const TIMEOUT: Duration = Duration::from_secs(25);
-const MARKET_TTL: Duration = Duration::from_secs(60);
-const FAILURE_TTL: Duration = Duration::from_secs(5);
+const MARKET_TTL: Duration = Duration::from_secs(180);
+const CLOSED_MARKET_TTL: Duration = Duration::from_secs(900);
+const CHART_INTERVAL: Duration = Duration::from_secs(900);
+const CLOSED_CHART_INTERVAL: Duration = Duration::from_secs(3600);
+const FAILURE_TTL: Duration = Duration::from_secs(60);
+const COLD_CHART_RETRY: Duration = Duration::from_secs(180);
 type ApiError = (StatusCode, Json<Value>);
 type MarketResult = Result<Envelope<service::MarketWithMoverFallback>, ApiError>;
 
@@ -43,7 +48,50 @@ struct ScreenSnapshot {
     id: String,
     expires: Instant,
     envelope: Envelope<service::MarketWithMoverFallback>,
-    field_coverage: std::collections::BTreeMap<&'static str, usize>,
+    field_coverage: BTreeMap<&'static str, usize>,
+    supplementary: BTreeMap<Symbol, [Option<FieldObservation>; 4]>,
+}
+
+#[derive(Clone, serde::Serialize)]
+struct FieldObservation {
+    // Conservative lower bound when upstream batches have different fetch times.
+    fetched_at: DateTime<Utc>,
+    source: String,
+    retained: bool,
+    #[serde(skip)]
+    upstream_stale: bool,
+}
+
+#[derive(Default, serde::Serialize)]
+struct FieldFreshness {
+    sources: BTreeSet<String>,
+    oldest_fetched_at: Option<DateTime<Utc>>,
+    newest_fetched_at: Option<DateTime<Utc>>,
+    stale: usize,
+    retained: usize,
+}
+
+impl FieldFreshness {
+    fn observe(&mut self, observation: &FieldObservation, stale: bool) {
+        self.sources.insert(observation.source.clone());
+        let at = observation.fetched_at;
+        self.oldest_fetched_at = Some(
+            self.oldest_fetched_at
+                .map_or(at, |previous| previous.min(at)),
+        );
+        self.newest_fetched_at = Some(
+            self.newest_fetched_at
+                .map_or(at, |previous| previous.max(at)),
+        );
+        self.stale += usize::from(stale);
+        self.retained += usize::from(observation.retained);
+    }
+}
+
+#[derive(Default)]
+struct MarketCache {
+    entry: Option<(Instant, Option<bool>, MarketResult)>,
+    last_full_attempt: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -53,8 +101,9 @@ struct AppState {
     index: Symbol,
     quote_slots: Arc<Semaphore>,
     history_slots: Arc<Semaphore>,
-    market: Arc<Mutex<Option<(Instant, MarketResult)>>>,
+    market: Arc<Mutex<MarketCache>>,
     screen_snapshot: Arc<RwLock<Option<ScreenSnapshot>>>,
+    upstream_budget: usize,
 }
 
 #[derive(Deserialize)]
@@ -531,7 +580,8 @@ struct ScreenPage {
     universe: usize,
     quoted: usize,
     total_matches: usize,
-    field_coverage: std::collections::BTreeMap<&'static str, usize>,
+    field_coverage: BTreeMap<&'static str, usize>,
+    field_freshness: BTreeMap<&'static str, FieldFreshness>,
     unavailable_fields: Vec<&'static str>,
     next_offset: Option<usize>,
     rows: Vec<ScreenRow>,
@@ -558,6 +608,109 @@ fn field_coverage(rows: &[ScreenRow]) -> std::collections::BTreeMap<&'static str
             )
         })
         .collect()
+}
+
+const SUPPLEMENTARY: [(screening::Key, Duration); 4] = [
+    (screening::Key::Mcap, Duration::from_secs(30 * 60)),
+    (screening::Key::Pe, Duration::from_secs(12 * 3600)),
+    (screening::Key::Div, Duration::from_secs(12 * 3600)),
+    (screening::Key::Volume, Duration::from_secs(12 * 3600)),
+];
+
+fn retain_supplementary(
+    envelope: &mut Envelope<service::MarketWithMoverFallback>,
+    previous: Option<&ScreenSnapshot>,
+) -> BTreeMap<Symbol, [Option<FieldObservation>; 4]> {
+    let mut observations = BTreeMap::new();
+    for row in &mut envelope.data.screen_rows {
+        let source = envelope
+            .data
+            .screen_sources
+            .get(&row.symbol)
+            .map(String::as_str)
+            .unwrap_or(&envelope.provider);
+        let prior = previous.and_then(|snapshot| {
+            let fields = snapshot.supplementary.get(&row.symbol)?;
+            let rows = &snapshot.envelope.data.screen_rows;
+            let position = rows
+                .binary_search_by(|old| old.symbol.cmp(&row.symbol))
+                .ok()?;
+            let old = &rows[position];
+            (old.currency == row.currency).then_some((fields, old))
+        });
+        let mut metadata = std::array::from_fn(|_| None);
+        macro_rules! retain {
+            ($index:literal, $field:ident) => {
+                if row.$field.is_some() {
+                    metadata[$index] = Some(FieldObservation {
+                        fetched_at: envelope.fetched_at,
+                        source: source.into(),
+                        retained: false,
+                        upstream_stale: envelope.stale,
+                    });
+                } else if let Some((fields, old)) = prior {
+                    if let Some(observation) = &fields[$index] {
+                        row.$field = old.$field;
+                        metadata[$index] = Some(FieldObservation {
+                            retained: true,
+                            ..observation.clone()
+                        });
+                    }
+                }
+            };
+        }
+        retain!(0, market_cap);
+        retain!(1, pe_trailing);
+        retain!(2, dividend_yield_pct);
+        retain!(3, avg_volume_3m);
+        observations.insert(row.symbol.clone(), metadata);
+    }
+    observations
+}
+
+fn freshness(
+    envelope: &Envelope<service::MarketWithMoverFallback>,
+    supplementary: &BTreeMap<Symbol, [Option<FieldObservation>; 4]>,
+    now: DateTime<Utc>,
+) -> BTreeMap<&'static str, FieldFreshness> {
+    let mut groups: BTreeMap<_, _> = SCREEN_KEYS
+        .into_iter()
+        .map(|key| (key.name(), FieldFreshness::default()))
+        .collect();
+    for row in &envelope.data.screen_rows {
+        let price = FieldObservation {
+            fetched_at: envelope.fetched_at,
+            source: envelope
+                .data
+                .screen_sources
+                .get(&row.symbol)
+                .cloned()
+                .unwrap_or_else(|| envelope.provider.clone()),
+            retained: false,
+            upstream_stale: envelope.stale,
+        };
+        for key in [screening::Key::Price, screening::Key::Chg] {
+            if screening::numeric(row, key).is_some() {
+                groups
+                    .get_mut(key.name())
+                    .unwrap()
+                    .observe(&price, envelope.stale);
+            }
+        }
+    }
+    for fields in supplementary.values() {
+        for ((key, ttl), field) in SUPPLEMENTARY.into_iter().zip(fields) {
+            if let Some(field) = field {
+                let stale = field.retained
+                    || field.upstream_stale
+                    || (now - field.fetched_at)
+                        .to_std()
+                        .is_ok_and(|age| age >= ttl);
+                groups.get_mut(key.name()).unwrap().observe(field, stale);
+            }
+        }
+    }
+    groups
 }
 
 async fn screen(
@@ -598,6 +751,7 @@ async fn screen(
         expires,
         mut envelope,
         field_coverage,
+        supplementary,
     } = state.screen_snapshot.read().await.clone().ok_or_else(|| {
         error(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -614,6 +768,7 @@ async fn screen(
             "Snapshot changed. Reload the first page.",
         ));
     }
+    let field_freshness = freshness(&envelope, &supplementary, Utc::now());
     let mut rows = envelope.data.screen_rows;
     let quoted = rows.len();
     let mut unavailable_fields: Vec<_> = filters
@@ -639,6 +794,7 @@ async fn screen(
         quoted,
         total_matches,
         field_coverage,
+        field_freshness,
         unavailable_fields,
         next_offset: (end < total_matches).then_some(end),
         rows: rows.into_iter().skip(query.offset).take(limit).collect(),
@@ -670,102 +826,136 @@ async fn stale_market(state: &AppState) -> Option<Envelope<service::MarketWithMo
 }
 
 async fn refresh_market(state: &AppState) -> MarketResult {
-    let mut cache = tokio::time::timeout(TIMEOUT, state.market.lock())
-        .await
-        .map_err(|_| timed_out())?;
-    let result = if let Some((expires, result)) = &*cache {
-        if Instant::now() < *expires {
-            Some(result.clone())
-        } else {
-            None
-        }
-    } else {
-        None
+    let mut cache = match tokio::time::timeout(TIMEOUT, state.market.lock()).await {
+        Ok(cache) => cache,
+        Err(_) => return stale_market(state).await.ok_or_else(timed_out),
     };
-    let envelope = if let Some(result) = result {
-        let mut envelope = match result {
-            Ok(data) => data,
-            Err(err) => return stale_market(state).await.ok_or(err),
-        };
-        envelope.cached = true;
-        envelope
-    } else {
-        let started = Instant::now();
-        let (refresh, provider_requests) =
-            idx::http::count_provider_requests(tokio::time::timeout(
-                TIMEOUT,
-                service::market_overview_with_mover_fallback(
-                    state.provider.as_ref(),
-                    &state.universe,
-                    &state.index,
-                    10,
-                    1e12,
-                ),
-            ))
-            .await;
-        tracing::info!(
-            provider_requests,
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            success = matches!(refresh, Ok(Ok(_))),
-            "Market snapshot refresh"
-        );
-        let result = match refresh {
-            Ok(Ok(data))
-                if data.data.overview.index.is_none() && data.data.overview.quoted == 0 =>
-            {
-                Err(unavailable())
-            }
-            Ok(Ok(mut data)) => {
-                for row in &mut data.data.screen_rows {
-                    use screening::Key;
-                    row.price = screening::numeric(row, Key::Price);
-                    row.change_pct = screening::numeric(row, Key::Chg);
-                    row.market_cap = screening::numeric(row, Key::Mcap);
-                    row.pe_trailing = screening::numeric(row, Key::Pe);
-                    row.dividend_yield_pct = screening::numeric(row, Key::Div);
-                }
-                Ok(public_envelope(SCHEMA_MARKET, data))
-            }
-            Ok(Err(err)) => Err(provider_error(err)),
-            Err(_) => Err(timed_out()),
-        };
-        let ttl = if result.is_ok() {
-            MARKET_TTL
-        } else {
-            FAILURE_TTL
-        };
-        let expires = Instant::now() + ttl;
-        let mut snapshot = state.screen_snapshot.write().await;
-        match &result {
-            Ok(data) if !data.data.screen_rows.is_empty() => {
-                *snapshot = Some(ScreenSnapshot {
-                    id: Utc::now()
-                        .timestamp_nanos_opt()
-                        .expect("current timestamp fits i64")
-                        .to_string(),
-                    expires,
-                    envelope: data.clone(),
-                    field_coverage: field_coverage(&data.data.screen_rows),
-                });
-            }
-            Err(_) => {
-                if let Some(previous) = snapshot.as_mut() {
-                    previous.envelope.stale = true;
-                    previous.envelope.stale_reason = Some(StaleReason::FetchFailed);
-                }
-            }
-            Ok(_) => {}
+    let session = market_open(Utc::now());
+    let now = Instant::now();
+    if let Some((expires, last_session, result)) = &cache.entry {
+        if now < *expires && *last_session == session {
+            tracing::debug!(cache_hit = true, "Market snapshot cache");
+            let mut envelope = match result {
+                Ok(data) => data.clone(),
+                Err(err) => return stale_market(state).await.ok_or_else(|| err.clone()),
+            };
+            envelope.cached = true;
+            return Ok(envelope);
         }
-        *cache = Some((expires, result.clone()));
-        match result {
-            Ok(data) => data,
-            Err(err) => {
-                drop(snapshot);
-                return stale_market(state).await.ok_or(err);
-            }
-        }
+    }
+    let previous = state.screen_snapshot.read().await.clone();
+    let closed = session == Some(false);
+    let chart_interval = match (&previous, closed) {
+        (None, _) => COLD_CHART_RETRY,
+        (Some(_), true) => CLOSED_CHART_INTERVAL,
+        (Some(_), false) => CHART_INTERVAL,
     };
-    Ok(envelope)
+    let allow_fallback = cache
+        .last_full_attempt
+        .is_none_or(|last| now.duration_since(last) >= chart_interval);
+    if allow_fallback {
+        cache.last_full_attempt = Some(now);
+    }
+    let (refresh, attempts) = idx::http::track_refresh(
+        state.upstream_budget,
+        allow_fallback,
+        tokio::time::timeout(
+            TIMEOUT,
+            service::market_overview_with_mover_fallback(
+                state.provider.as_ref(),
+                &state.universe,
+                &state.index,
+                10,
+                1e12,
+            ),
+        ),
+    )
+    .await;
+    let result = match refresh {
+        _ if attempts.budget_exhausted => Err(unavailable()),
+        Ok(Ok(data)) if data.data.overview.index.is_none() && data.data.overview.quoted == 0 => {
+            Err(unavailable())
+        }
+        Ok(Ok(data))
+            if previous.as_ref().is_some_and(|previous| {
+                let before = &previous.envelope.data.overview;
+                let after = &data.data.overview;
+                after.quoted < before.quoted
+                    || (before.index.is_some() && after.index.is_none())
+                    || after.as_of < before.as_of
+                    || (data.stale && data.fetched_at < previous.envelope.fetched_at)
+            }) =>
+        {
+            Err(unavailable())
+        }
+        Ok(Ok(data)) => Ok(public_envelope(SCHEMA_MARKET, data)),
+        Ok(Err(err)) => Err(provider_error(err)),
+        Err(_) => Err(timed_out()),
+    };
+    let ttl = match (&result, closed) {
+        (Err(_), _) if previous.is_some() && closed => CLOSED_MARKET_TTL,
+        (Err(_), _) => FAILURE_TTL,
+        (Ok(_), true) => CLOSED_MARKET_TTL,
+        (Ok(_), false) => MARKET_TTL,
+    };
+    let expires = Instant::now() + ttl;
+    let mut snapshot = state.screen_snapshot.write().await;
+    if let Ok(data) = &result {
+        if !data.data.screen_rows.is_empty() {
+            let mut envelope = data.clone();
+            envelope
+                .data
+                .screen_rows
+                .sort_by(|a, b| a.symbol.cmp(&b.symbol));
+            for row in &mut envelope.data.screen_rows {
+                use screening::Key;
+                row.price = screening::numeric(row, Key::Price);
+                row.change_pct = screening::numeric(row, Key::Chg);
+                row.market_cap = screening::numeric(row, Key::Mcap);
+                row.pe_trailing = screening::numeric(row, Key::Pe);
+                row.dividend_yield_pct = screening::numeric(row, Key::Div);
+            }
+            let supplementary = retain_supplementary(&mut envelope, previous.as_ref());
+            *snapshot = Some(ScreenSnapshot {
+                id: Utc::now()
+                    .timestamp_nanos_opt()
+                    .expect("current timestamp fits i64")
+                    .to_string(),
+                expires,
+                field_coverage: field_coverage(&envelope.data.screen_rows),
+                envelope,
+                supplementary,
+            });
+        }
+    } else if let Some(previous) = snapshot.as_mut() {
+        previous.envelope.stale = true;
+        previous.envelope.stale_reason = Some(StaleReason::FetchFailed);
+    }
+    tracing::info!(
+        provider_requests = attempts.total,
+        authentication_attempts = attempts.cookie,
+        crumb_attempts = attempts.crumb,
+        rich_quote_attempts = attempts.rich_quote,
+        chart_attempts = attempts.chart_quote,
+        other_attempts = attempts.total
+            - attempts.cookie
+            - attempts.crumb
+            - attempts.rich_quote
+            - attempts.chart_quote,
+        cache_hits = attempts.cache_hits,
+        budget_exhausted = attempts.budget_exhausted,
+        allow_fallback,
+        quoted = result.as_ref().ok().map(|data| data.data.overview.quoted),
+        elapsed_ms = now.elapsed().as_millis() as u64,
+        success = result.is_ok(),
+        "Market snapshot refresh"
+    );
+    cache.entry = Some((expires, session, result.clone()));
+    drop(snapshot);
+    match result {
+        Ok(data) => Ok(data),
+        Err(err) => stale_market(state).await.ok_or(err),
+    }
 }
 
 async fn market(
@@ -867,7 +1057,24 @@ async fn limit_api(State(budget): State<Arc<ApiBudget>>, req: Request, next: Nex
     next.run(req).await
 }
 
+fn default_upstream_budget(issuers: usize) -> usize {
+    let batches = issuers.div_ceil(service::QUOTE_BATCH_SIZE) + 1;
+    // One chart per issuer and the index, two rich attempts per batch, and
+    // two cookie/crumb exchanges if the first session is rejected.
+    issuers + 1 + 2 * batches + 4
+}
+
 fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<HeaderValue>) -> Router {
+    let budget = default_upstream_budget(universe.len());
+    router_with_budget(provider, universe, origins, budget)
+}
+
+fn router_with_budget(
+    provider: Arc<dyn Provider>,
+    universe: Vec<Issuer>,
+    origins: Vec<HeaderValue>,
+    upstream_budget: usize,
+) -> Router {
     Router::new()
         .route("/api/quote", get(quote))
         .route("/api/market", get(market))
@@ -887,8 +1094,9 @@ fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<Heade
             index: Symbol::parse("^JKSE").expect("valid composite index"),
             quote_slots: Arc::new(Semaphore::new(4)),
             history_slots: Arc::new(Semaphore::new(2)),
-            market: Arc::new(Mutex::new(None)),
+            market: Arc::new(Mutex::new(MarketCache::default())),
             screen_snapshot: Arc::new(RwLock::new(None)),
+            upstream_budget,
         })
         .layer(middleware::from_fn_with_state(
             Arc::<[HeaderValue]>::from(origins),
@@ -953,7 +1161,7 @@ async fn main() -> anyhow::Result<()> {
     let log = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::Level::INFO.into())
         .from_env()?;
-    // Provider debug events can include full URLs. Enable API and sanitized provider events.
+    // Keep API telemetry and the provider events intended for operational logs.
     tracing_subscriber::registry()
         .with(log)
         .with(
@@ -986,7 +1194,16 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(!universe.is_empty(), "IDX universe is empty");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(address = %listener.local_addr()?, "idx-api listening");
-    axum::serve(listener, router(context.provider, universe, origins))
+    let app = match std::env::var("IDX_API_MARKET_REQUEST_BUDGET") {
+        Ok(raw) => {
+            let budget: usize = raw.parse()?;
+            anyhow::ensure!(budget > 0, "IDX_API_MARKET_REQUEST_BUDGET must be positive");
+            router_with_budget(context.provider, universe, origins, budget)
+        }
+        Err(std::env::VarError::NotPresent) => router(context.provider, universe, origins),
+        Err(error) => return Err(error.into()),
+    };
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
@@ -1492,8 +1709,9 @@ mod tests {
             index: Symbol::parse("^JKSE").unwrap(),
             quote_slots: Arc::new(Semaphore::new(1)),
             history_slots: Arc::new(Semaphore::new(1)),
-            market: Arc::new(Mutex::new(None)),
+            market: Arc::new(Mutex::new(MarketCache::default())),
             screen_snapshot: Arc::new(RwLock::new(None)),
+            upstream_budget: 20,
         };
         let fixture = AppState {
             provider: Arc::new(Fixture(0.into(), true)),
@@ -1505,7 +1723,7 @@ mod tests {
                 .is_ok()
         );
         let original = state.screen_snapshot.read().await.clone().unwrap();
-        *state.market.lock().await = None;
+        state.market.lock().await.entry = None;
         assert!(
             market(State(state.clone()), axum::extract::RawQuery(None))
                 .await
@@ -1543,7 +1761,7 @@ mod tests {
         assert_eq!(response.data.snapshot, original.id);
         assert!(response.stale);
         drop(refresh_guard);
-        *state.market.lock().await = None;
+        state.market.lock().await.entry = None;
         let recovered_market = market(State(fixture), axum::extract::RawQuery(None))
             .await
             .unwrap();
@@ -1553,6 +1771,72 @@ mod tests {
         );
         let recovered = state.screen_snapshot.read().await;
         assert_ne!(recovered.as_ref().unwrap().id, original.id);
+    }
+
+    #[tokio::test]
+    async fn screen_retains_supplementary_values_with_original_freshness() {
+        let provider = Fixture(0.into(), true);
+        let market = service::market_overview_with_mover_fallback(
+            &provider,
+            &one_issuer(),
+            &Symbol::parse("^JKSE").unwrap(),
+            10,
+            1e12,
+        )
+        .await
+        .unwrap();
+        let mut rich = public_envelope(SCHEMA_MARKET, market);
+        let first_at = Utc::now() - chrono::Duration::minutes(5);
+        rich.fetched_at = first_at;
+        rich.stale = false;
+        let row = &mut rich.data.screen_rows[0];
+        row.currency = Some("IDR".into());
+        row.market_cap = Some(500.0);
+        row.pe_trailing = Some(5.0);
+        row.dividend_yield_pct = Some(2.0);
+        row.avg_volume_3m = Some(42);
+        let symbol = row.symbol.clone();
+        rich.data
+            .screen_sources
+            .insert(symbol.clone(), "yahoo:quote".into());
+        let supplementary = retain_supplementary(&mut rich, None);
+        let old = ScreenSnapshot {
+            id: "before".into(),
+            expires: Instant::now(),
+            field_coverage: field_coverage(&rich.data.screen_rows),
+            envelope: rich.clone(),
+            supplementary,
+        };
+        let mut reduced = rich;
+        reduced.fetched_at = Utc::now();
+        reduced
+            .data
+            .screen_sources
+            .insert(symbol, "yahoo:chart".into());
+        let row = &mut reduced.data.screen_rows[0];
+        row.price = Some(999.0);
+        row.market_cap = None;
+        row.pe_trailing = None;
+        row.dividend_yield_pct = None;
+        row.avg_volume_3m = None;
+        let obs = retain_supplementary(&mut reduced, Some(&old));
+        let coverage = field_coverage(&reduced.data.screen_rows);
+        let data = freshness(&reduced, &obs, Utc::now());
+        for (key, _) in SUPPLEMENTARY {
+            assert_eq!(coverage[key.name()], 1);
+            assert_eq!(data[key.name()].oldest_fetched_at, Some(first_at));
+            assert_eq!(
+                data[key.name()].sources,
+                BTreeSet::from(["yahoo:quote".into()])
+            );
+            assert_eq!(data[key.name()].retained, 1);
+            assert_eq!(data[key.name()].stale, 1);
+        }
+        assert_eq!(reduced.data.screen_rows[0].price, Some(999.0));
+        assert_eq!(
+            data["price"].sources,
+            BTreeSet::from(["yahoo:chart".into()])
+        );
     }
 
     #[tokio::test]
