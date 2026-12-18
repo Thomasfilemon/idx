@@ -123,6 +123,16 @@ impl<T> Sourced<T> {
     }
 }
 
+/// A provider-reported market cap with its currency and source update time.
+#[derive(Debug, Clone)]
+pub struct MarketCapObservation {
+    pub symbol: Symbol,
+    pub value: f64,
+    pub currency: String,
+    pub source: &'static str,
+    pub updated_at: DateTime<Utc>,
+}
+
 /// Per-endpoint cache lifetimes.
 #[derive(Debug, Clone, Copy)]
 pub struct Ttls {
@@ -248,6 +258,14 @@ pub trait Provider: Send + Sync {
         Err(IdxError::unsupported(
             self.name(),
             "market-wide return windows",
+        ))
+    }
+
+    /// Market capitalizations supplied together by a market-wide endpoint.
+    async fn market_caps(&self) -> Result<Sourced<Vec<MarketCapObservation>>> {
+        Err(IdxError::unsupported(
+            self.name(),
+            "market-wide capitalization",
         ))
     }
 
@@ -513,6 +531,10 @@ impl Provider for Chain {
 
     async fn market_returns(&self) -> Result<Sourced<Vec<MarketReturns>>> {
         first_ok!(self, p => p.market_returns())
+    }
+
+    async fn market_caps(&self) -> Result<Sourced<Vec<MarketCapObservation>>> {
+        first_ok!(self, p => p.market_caps())
     }
 
     async fn financials(

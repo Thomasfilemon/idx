@@ -30,12 +30,15 @@ chart fallback is eligible every 15 minutes during trading and hourly when close
 the API can serve the last snapshot with `stale: true`. A cold instance can use the chart fallback
 to build its first snapshot. To change the per-refresh limit on upstream backend attempts, set
 `IDX_API_MARKET_REQUEST_BUDGET` to a positive integer. The default leaves room for one chart per
-symbol, two attempts per rich quote batch, and two cookie/crumb exchanges.
+symbol, two attempts per rich quote batch, two cookie/crumb exchanges, and one optional
+MSN bulk market cap lookup.
 
 Screener `field_coverage` counts usable values. Its `field_freshness` exposes source names, conservative
 fetch timestamps, and counts of stale and retained values for each field. Market cap ages after 30
 minutes and the remaining supplementary fields after 12 hours. A carried-forward observation keeps
-its original timestamp and is flagged as retained and stale. Filters and pagination keep using the
+its original timestamp and is flagged as retained and stale. The existing MSN market list fills
+missing market caps for matching currencies when its update is from the latest completed session
+or later. A failed enrichment leaves the available market and Screener data usable. Filters and pagination keep using the
 immutable snapshot associated with the supplied snapshot ID.
 
 ### Local setup and checks

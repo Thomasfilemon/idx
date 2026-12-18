@@ -247,6 +247,10 @@ impl Provider for HistoryRouted {
         self.inner.market_returns().await
     }
 
+    async fn market_caps(&self) -> Result<Sourced<Vec<super::MarketCapObservation>>> {
+        self.inner.market_caps().await
+    }
+
     async fn institutions(&self, symbol: &Symbol) -> Result<Sourced<InstitutionalOwnership>> {
         self.inner.institutions(symbol).await
     }

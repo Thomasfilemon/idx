@@ -23,19 +23,21 @@
 
 use std::time::Duration;
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::parse::{f64_of, text, IDX_MIC};
 use super::{Msn, COMMON_QUERY, NAME};
 use crate::error::{IdxError, Result};
 use crate::model::{MarketReturns, Symbol};
-use crate::providers::Sourced;
+use crate::providers::{MarketCapObservation, Sourced};
 
 pub const SCREENER_URL: &str = "https://assets.msn.com/service/Finance/Screener";
 /// Every Indonesian stock, quote block only (one POST).
 pub const MARKET_LIST_BODY: &str = r#"{"filter":[{"key":"st_reg_id","keyGroup":"st_reg_","isRange":false}],"returnValueType":["quote"],"screenerType":"stock","limit":2000,"pageIndex":0}"#;
 /// Return windows move with the price, so the list is kept briefly.
 pub const MARKET_LIST_TTL: Duration = Duration::from_secs(15 * 60);
+const MARKET_CAP_TTL: Duration = Duration::from_secs(30 * 60);
 /// Names the request without the api key; the body is fixed.
 const MARKET_LIST_KEY: &str =
     "https://assets.msn.com/service/Finance/Screener?region=id&values=quote";
@@ -83,39 +85,73 @@ pub fn parse_market_list(body: &str) -> Result<MarketList> {
     })
 }
 
+fn parse_market_caps(body: &str) -> Result<Vec<MarketCapObservation>> {
+    let v: Value = serde_json::from_str(body)?;
+    let rows = v
+        .get("quote")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    Ok(rows
+        .iter()
+        .filter_map(|quote| {
+            if text(quote, "exchangeCode").as_deref() != Some(IDX_MIC) {
+                return None;
+            }
+            let currency = text(quote, "marketCapCurrency")?;
+            let value = f64_of(quote, "marketCap")?;
+            if value <= 0.0 || !value.is_finite() {
+                return None;
+            }
+            let updated_at = DateTime::parse_from_rfc3339(&text(quote, "timeLastUpdated")?)
+                .ok()?
+                .with_timezone(&Utc);
+            Some(MarketCapObservation {
+                symbol: Symbol::parse(&text(quote, "symbol")?).ok()?,
+                value,
+                currency,
+                source: SOURCE_SCREENER,
+                updated_at,
+            })
+        })
+        .collect())
+}
+
 impl Msn {
+    async fn fetch_market_list(&self, ttl: Duration) -> Result<crate::http::Fetched> {
+        let url = format!("{SCREENER_URL}?apikey={}&{COMMON_QUERY}", self.api_key);
+        // The shared fetcher caches this read-only POST under its fixed body key.
+        let f = self
+            .fetcher
+            .post(&url, &[], MARKET_LIST_BODY, ttl, MARKET_LIST_KEY)
+            .await?;
+        match f.status {
+            200..=299 => Ok(f),
+            401 | 403 => Err(super::key_rejected()),
+            status => Err(IdxError::provider(
+                NAME,
+                format!("screener returned HTTP {status}"),
+            )),
+        }
+    }
+
+    pub(super) async fn market_cap_list(&self) -> Result<Sourced<Vec<MarketCapObservation>>> {
+        let f = self.fetch_market_list(MARKET_CAP_TTL).await?;
+        Ok(Sourced::from_fetched(parse_market_caps(&f.body)?, NAME, &f))
+    }
+
     /// The whole Indonesian market's return windows, one cached POST.
     pub(super) async fn market_list(&self) -> Result<Sourced<Vec<MarketReturns>>> {
-        let url = format!("{SCREENER_URL}?apikey={}&{COMMON_QUERY}", self.api_key);
-        let f = match self
-            .fetcher
-            .post(
-                &url,
-                &[],
-                MARKET_LIST_BODY,
-                MARKET_LIST_TTL,
-                MARKET_LIST_KEY,
-            )
+        let f = self
+            .fetch_market_list(MARKET_LIST_TTL)
             .await
-        {
-            Ok(f) => f,
-            Err(IdxError::OfflineMiss(_)) => {
-                return Err(IdxError::OfflineMiss(
-                    "no cached MSN market list (return windows)".into(),
-                ))
-            }
-            Err(e) => return Err(e),
-        };
-        match f.status {
-            200..=299 => {}
-            401 | 403 => return Err(super::key_rejected()),
-            s => {
-                return Err(IdxError::provider(
-                    NAME,
-                    format!("screener returned HTTP {s}"),
-                ))
-            }
-        }
+            .map_err(|error| {
+                if matches!(error, IdxError::OfflineMiss(_)) {
+                    IdxError::OfflineMiss("no cached MSN market list (return windows)".into())
+                } else {
+                    error
+                }
+            })?;
         let list = parse_market_list(&f.body)?;
         if list.rows.is_empty() {
             return Err(IdxError::NotFound(
@@ -223,6 +259,24 @@ mod tests {
         let be = FixtureBackend::new().route("Finance/Screener", 200, HI52);
         let (m, _be, _d) = msn(be, CacheMode::Normal);
         assert!(m.market_returns().await.unwrap().warnings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn bulk_caps_reuse_the_existing_returns_cache() {
+        let fixture = FixtureBackend::new().route(
+            "POST https://assets.msn.com/service/Finance/Screener",
+            200,
+            LIMIT12,
+        );
+        let (p, backend, _dir) = msn(fixture, CacheMode::Normal);
+        p.market_returns().await.unwrap();
+        let caps = p.market_caps().await.unwrap();
+        assert!(caps.cached);
+        assert_eq!(caps.data.len(), 12);
+        assert_eq!(caps.data[0].symbol.as_str(), "BBCA");
+        assert_eq!(caps.data[0].value, 601_668_500_000_000.0);
+        assert_eq!(caps.data[0].currency, "IDR");
+        assert_eq!(backend.call_count(), 1);
     }
 
     #[tokio::test]

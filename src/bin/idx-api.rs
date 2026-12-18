@@ -25,7 +25,7 @@ use idx::{
     holidays,
     model::{Interval, MarketOverview, Period, ScreenRow, StaleReason, Symbol},
     output::json::{Envelope, SCHEMA_MARKET, SCHEMA_QUOTES},
-    providers::Provider,
+    providers::{MarketCapObservation, Provider, Sourced},
     service,
     universe::{self, Issuer},
 };
@@ -40,6 +40,8 @@ const CHART_INTERVAL: Duration = Duration::from_secs(900);
 const CLOSED_CHART_INTERVAL: Duration = Duration::from_secs(3600);
 const FAILURE_TTL: Duration = Duration::from_secs(60);
 const COLD_CHART_RETRY: Duration = Duration::from_secs(180);
+const CAP_TIMEOUT: Duration = Duration::from_secs(7);
+const CAP_GRACE: Duration = Duration::from_millis(750);
 type ApiError = (StatusCode, Json<Value>);
 type MarketResult = Result<Envelope<service::MarketWithMoverFallback>, ApiError>;
 
@@ -57,6 +59,7 @@ struct FieldObservation {
     // Conservative lower bound when upstream batches have different fetch times.
     fetched_at: DateTime<Utc>,
     source: String,
+    source_as_of: Option<DateTime<Utc>>,
     retained: bool,
     #[serde(skip)]
     upstream_stale: bool,
@@ -67,6 +70,8 @@ struct FieldFreshness {
     sources: BTreeSet<String>,
     oldest_fetched_at: Option<DateTime<Utc>>,
     newest_fetched_at: Option<DateTime<Utc>>,
+    oldest_source_as_of: Option<DateTime<Utc>>,
+    newest_source_as_of: Option<DateTime<Utc>>,
     stale: usize,
     retained: usize,
 }
@@ -83,6 +88,16 @@ impl FieldFreshness {
             self.newest_fetched_at
                 .map_or(at, |previous| previous.max(at)),
         );
+        if let Some(as_of) = observation.source_as_of {
+            self.oldest_source_as_of = Some(
+                self.oldest_source_as_of
+                    .map_or(as_of, |previous| previous.min(as_of)),
+            );
+            self.newest_source_as_of = Some(
+                self.newest_source_as_of
+                    .map_or(as_of, |previous| previous.max(as_of)),
+            );
+        }
         self.stale += usize::from(stale);
         self.retained += usize::from(observation.retained);
     }
@@ -617,9 +632,50 @@ const SUPPLEMENTARY: [(screening::Key, Duration); 4] = [
     (screening::Key::Volume, Duration::from_secs(12 * 3600)),
 ];
 
+fn fill_market_caps(
+    rows: &mut [ScreenRow],
+    caps: Option<Sourced<Vec<MarketCapObservation>>>,
+    now: DateTime<Utc>,
+) -> BTreeMap<Symbol, FieldObservation> {
+    let Some(caps) = caps else {
+        return BTreeMap::new();
+    };
+    let latest = holidays::latest_session(now);
+    let by_symbol: BTreeMap<_, _> = caps.data.iter().map(|cap| (&cap.symbol, cap)).collect();
+    let mut metadata = BTreeMap::new();
+    for row in rows.iter_mut().filter(|row| row.market_cap.is_none()) {
+        let Some(cap) = by_symbol.get(&row.symbol) else {
+            continue;
+        };
+        if row.currency.as_deref() != Some(cap.currency.as_str())
+            || cap.updated_at > now
+            || cap
+                .updated_at
+                .with_timezone(&idx::model::wib())
+                .date_naive()
+                < latest
+        {
+            continue;
+        }
+        row.market_cap = Some(cap.value);
+        metadata.insert(
+            row.symbol.clone(),
+            FieldObservation {
+                fetched_at: caps.fetched_at,
+                source: cap.source.into(),
+                source_as_of: Some(cap.updated_at),
+                retained: false,
+                upstream_stale: caps.stale,
+            },
+        );
+    }
+    metadata
+}
+
 fn retain_supplementary(
     envelope: &mut Envelope<service::MarketWithMoverFallback>,
     previous: Option<&ScreenSnapshot>,
+    cap_metadata: &BTreeMap<Symbol, FieldObservation>,
 ) -> BTreeMap<Symbol, [Option<FieldObservation>; 4]> {
     let mut observations = BTreeMap::new();
     for row in &mut envelope.data.screen_rows {
@@ -645,6 +701,7 @@ fn retain_supplementary(
                     metadata[$index] = Some(FieldObservation {
                         fetched_at: envelope.fetched_at,
                         source: source.into(),
+                        source_as_of: None,
                         retained: false,
                         upstream_stale: envelope.stale,
                     });
@@ -660,6 +717,9 @@ fn retain_supplementary(
             };
         }
         retain!(0, market_cap);
+        if let Some(cap) = cap_metadata.get(&row.symbol) {
+            metadata[0] = Some(cap.clone());
+        }
         retain!(1, pe_trailing);
         retain!(2, dividend_yield_pct);
         retain!(3, avg_volume_3m);
@@ -686,6 +746,7 @@ fn freshness(
                 .get(&row.symbol)
                 .cloned()
                 .unwrap_or_else(|| envelope.provider.clone()),
+            source_as_of: None,
             retained: false,
             upstream_stale: envelope.stale,
         };
@@ -856,21 +917,52 @@ async fn refresh_market(state: &AppState) -> MarketResult {
     if allow_fallback {
         cache.last_full_attempt = Some(now);
     }
-    let (refresh, attempts) = idx::http::track_refresh(
-        state.upstream_budget,
-        allow_fallback,
-        tokio::time::timeout(
-            TIMEOUT,
-            service::market_overview_with_mover_fallback(
-                state.provider.as_ref(),
-                &state.universe,
-                &state.index,
-                10,
-                1e12,
-            ),
-        ),
-    )
-    .await;
+    let ((refresh, caps), attempts) =
+        idx::http::track_refresh(state.upstream_budget, allow_fallback, async {
+            let market = tokio::time::timeout(
+                TIMEOUT,
+                service::market_overview_with_mover_fallback(
+                    state.provider.as_ref(), &state.universe, &state.index, 10, 1e12,
+                ),
+            );
+            if !allow_fallback || state.upstream_budget < default_upstream_budget(state.universe.len()) {
+                return (market.await, None);
+            }
+            let cap_lookup = async {
+                if !idx::http::refresh_has_budget() {
+                    return None;
+                }
+                match tokio::time::timeout(CAP_TIMEOUT, state.provider.market_caps()).await {
+                    Ok(Ok(caps)) => Some(caps),
+                    Ok(Err(IdxError::Unsupported { .. })) => None,
+                    Ok(Err(error)) => {
+                        tracing::info!(kind = error.code(), "Bulk market capitalization unavailable");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::info!("Bulk market capitalization timed out");
+                        None
+                    }
+                }
+            };
+            tokio::pin!(market, cap_lookup);
+            tokio::select! {
+                biased;
+                result = &mut market => {
+                    let has_missing_caps = matches!(&result, Ok(Ok(data)) if data.data.screen_rows.iter()
+                        .any(|row| screening::numeric(row, screening::Key::Mcap).is_none()));
+                    let grace = TIMEOUT.saturating_sub(now.elapsed()).min(CAP_GRACE);
+                    let caps = if has_missing_caps && !grace.is_zero() {
+                        tokio::time::timeout(grace, cap_lookup).await.ok().flatten()
+                    } else {
+                        None
+                    };
+                    (result, caps)
+                }
+                caps = &mut cap_lookup => (market.await, caps),
+            }
+        })
+        .await;
     let result = match refresh {
         _ if attempts.budget_exhausted => Err(unavailable()),
         Ok(Ok(data)) if data.data.overview.index.is_none() && data.data.overview.quoted == 0 => {
@@ -900,6 +992,7 @@ async fn refresh_market(state: &AppState) -> MarketResult {
     };
     let expires = Instant::now() + ttl;
     let mut snapshot = state.screen_snapshot.write().await;
+    let mut enriched_caps = 0;
     if let Ok(data) = &result {
         if !data.data.screen_rows.is_empty() {
             let mut envelope = data.clone();
@@ -915,7 +1008,10 @@ async fn refresh_market(state: &AppState) -> MarketResult {
                 row.pe_trailing = screening::numeric(row, Key::Pe);
                 row.dividend_yield_pct = screening::numeric(row, Key::Div);
             }
-            let supplementary = retain_supplementary(&mut envelope, previous.as_ref());
+            let cap_metadata = fill_market_caps(&mut envelope.data.screen_rows, caps, Utc::now());
+            enriched_caps = cap_metadata.len();
+            let supplementary =
+                retain_supplementary(&mut envelope, previous.as_ref(), &cap_metadata);
             *snapshot = Some(ScreenSnapshot {
                 id: Utc::now()
                     .timestamp_nanos_opt()
@@ -945,6 +1041,7 @@ async fn refresh_market(state: &AppState) -> MarketResult {
         cache_hits = attempts.cache_hits,
         budget_exhausted = attempts.budget_exhausted,
         allow_fallback,
+        enriched_caps,
         quoted = result.as_ref().ok().map(|data| data.data.overview.quoted),
         elapsed_ms = now.elapsed().as_millis() as u64,
         success = result.is_ok(),
@@ -1060,8 +1157,9 @@ async fn limit_api(State(budget): State<Arc<ApiBudget>>, req: Request, next: Nex
 fn default_upstream_budget(issuers: usize) -> usize {
     let batches = issuers.div_ceil(service::QUOTE_BATCH_SIZE) + 1;
     // One chart per issuer and the index, two rich attempts per batch, and
-    // two cookie/crumb exchanges if the first session is rejected.
-    issuers + 1 + 2 * batches + 4
+    // two cookie/crumb exchanges if the first session is rejected, plus one
+    // bulk market cap enrichment request.
+    issuers + 1 + 2 * batches + 4 + 1
 }
 
 fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<HeaderValue>) -> Router {
@@ -1774,6 +1872,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bulk_enrichment_uses_matching_currency_and_keeps_existing_caps() {
+        let provider = Fixture(0.into(), true);
+        let mut universe = universe::load(None).unwrap();
+        universe.truncate(4);
+        let mut snapshot = service::market_overview_with_mover_fallback(
+            &provider,
+            &universe,
+            &Symbol::parse("^JKSE").unwrap(),
+            10,
+            1e12,
+        )
+        .await
+        .unwrap()
+        .data;
+        let now: DateTime<Utc> = "2026-12-18T12:00:00Z".parse().unwrap();
+        let update: DateTime<Utc> = "2026-12-18T10:00:00Z".parse().unwrap();
+        let rows = &mut snapshot.screen_rows;
+        for row in rows.iter_mut() {
+            row.currency = Some("IDR".into());
+        }
+        rows[1].market_cap = Some(999.0);
+        rows[2].currency = Some("USD".into());
+        let caps = rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| MarketCapObservation {
+                symbol: row.symbol.clone(),
+                value: 123.0,
+                currency: "IDR".into(),
+                source: "msn:screener",
+                updated_at: if i == 3 {
+                    update - chrono::Duration::days(2)
+                } else {
+                    update
+                },
+            })
+            .collect();
+        let metadata = fill_market_caps(rows, Some(Sourced::fresh(caps, "msn")), now);
+        assert_eq!(
+            rows.iter().map(|row| row.market_cap).collect::<Vec<_>>(),
+            [Some(123.0), Some(999.0), None, None]
+        );
+        assert_eq!(metadata.len(), 1);
+        assert_eq!(metadata[&rows[0].symbol].source_as_of, Some(update));
+    }
+
+    #[tokio::test]
     async fn screen_retains_supplementary_values_with_original_freshness() {
         let provider = Fixture(0.into(), true);
         let market = service::market_overview_with_mover_fallback(
@@ -1799,7 +1944,7 @@ mod tests {
         rich.data
             .screen_sources
             .insert(symbol.clone(), "yahoo:quote".into());
-        let supplementary = retain_supplementary(&mut rich, None);
+        let supplementary = retain_supplementary(&mut rich, None, &BTreeMap::new());
         let old = ScreenSnapshot {
             id: "before".into(),
             expires: Instant::now(),
@@ -1819,7 +1964,7 @@ mod tests {
         row.pe_trailing = None;
         row.dividend_yield_pct = None;
         row.avg_volume_3m = None;
-        let obs = retain_supplementary(&mut reduced, Some(&old));
+        let obs = retain_supplementary(&mut reduced, Some(&old), &BTreeMap::new());
         let coverage = field_coverage(&reduced.data.screen_rows);
         let data = freshness(&reduced, &obs, Utc::now());
         for (key, _) in SUPPLEMENTARY {

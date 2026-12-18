@@ -346,6 +346,12 @@ pub(crate) async fn in_request_group<T>(
     REQUEST_GROUP.scope(group, operation).await
 }
 
+pub fn refresh_has_budget() -> bool {
+    REFRESH
+        .try_with(|(budget, _, stats)| stats.borrow().total < *budget)
+        .unwrap_or(true)
+}
+
 pub(crate) fn quote_fallback_allowed() -> bool {
     REFRESH.try_with(|(_, allowed, _)| *allowed).unwrap_or(true)
 }

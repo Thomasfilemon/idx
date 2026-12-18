@@ -226,6 +226,10 @@ impl Provider for Msn {
         self.market_list().await
     }
 
+    async fn market_caps(&self) -> Result<Sourced<Vec<super::MarketCapObservation>>> {
+        self.market_cap_list().await
+    }
+
     async fn profile(&self, symbol: &Symbol) -> Result<Sourced<Profile>> {
         let id = self.lookup(symbol).await?;
         let eq = self.equity(symbol, &id).await?;
