@@ -193,3 +193,34 @@ missing calendar weeks reset the indicator window. Minimum observation counts
 are measured in weeks. Historical weekly completeness is based on provider
 bars, since the verified exchange calendar only covers 2026–2027. The
 provider's coverage and listing history bound available pages.
+
+### FY2025 fundamentals pilot
+
+Stock Explorer requests `GET /api/fundamentals?symbol=BBCA` independently of
+quotes and charts. The response uses `idx.fundamentals.snapshot.v1`. It returns
+a historical snapshot for BBCA, BBRI, BMRI, TLKM and ASII, or
+`data.snapshot: null` for an out-of-scope ticker. Malformed symbols return 400.
+The bundled records are parsed once and can be cached by HTTP clients for one
+hour. No live fundamentals provider is called.
+
+- Basic EPS is reported FY2025 consolidated basic earnings per ordinary share
+  in IDR. It covers the year ended 31 December 2025.
+- Fiscal year-end P/E divides the 30 December 2025 closing price by FY2025
+  basic EPS. This is a retrospective ratio using results published after the
+  close. A missing or non-positive EPS leaves P/E null.
+- Fiscal year-end P/B divides issuer-reported market capitalization by year-end
+  equity attributable to owners of the parent. Issuers may differ in their
+  treatment of treasury stock when reporting capitalization. BMRI's P/B is
+  left null because the available equity extracts disagree.
+- Market capitalization is the issuer's historical value in full IDR, with
+  the source's precision. For TLKM the published FY row is used, which matches
+  the reported close multiplied by the FY row's outstanding shares at its
+  stated precision.
+
+The source links and the date of manual verification are recorded per snapshot.
+The verification date is separate from the fiscal period and market observation
+date. To update the pilot, verify each issuer's new inputs and fiscal periods
+against its filings, update the bundled JSON, then run the endpoint and browser
+tests. Live feed access, public display, caching and redistribution must be
+cleared before replacing the curated snapshot with provider data. The CLI's
+existing provider and cache behavior is independent of this pilot.

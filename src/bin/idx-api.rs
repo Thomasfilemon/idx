@@ -29,6 +29,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, Semaphore};
 
+#[path = "idx-api/fundamentals.rs"]
+mod fundamentals;
+
 const TIMEOUT: Duration = Duration::from_secs(25);
 const MARKET_TTL: Duration = Duration::from_secs(60);
 const FAILURE_TTL: Duration = Duration::from_secs(5);
@@ -647,6 +650,7 @@ fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<Heade
         .route("/api/quote", get(quote))
         .route("/api/market", get(market))
         .route("/api/history", get(history))
+        .route("/api/fundamentals", get(fundamentals::get))
         .route_layer(middleware::from_fn_with_state(
             Arc::new(ApiBudget {
                 window: Mutex::new((Instant::now(), 0)),
@@ -1331,6 +1335,90 @@ mod tests {
             let (status, body) = call(uri).await;
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert_eq!(body["error"]["code"], "invalid_symbols");
+        }
+    }
+
+    #[tokio::test]
+    async fn fundamentals_validates_single_symbol_and_preserves_missing_data() {
+        for uri in [
+            "/api/fundamentals",
+            "/api/fundamentals?symbol=BBCA,BBRI",
+            "/api/fundamentals?symbol=%5EJKSE",
+            "/api/fundamentals?symbol=BBCA&symbol=BBRI",
+            "/api/fundamentals?symbol=BBCA&extra=1",
+        ] {
+            let (status, body) = call(uri).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
+            assert_eq!(body["error"]["code"], "invalid_fundamentals_query");
+        }
+        let (status, body) = call("/api/fundamentals?symbol=UNVR").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["data"], json!({"symbol":"UNVR","snapshot":null}));
+    }
+
+    #[tokio::test]
+    async fn historical_fundamentals_are_independent_of_live_providers_and_cacheable() {
+        let app = router(Arc::new(OfflineProvider), one_issuer(), vec![]);
+        assert_eq!(
+            request(app.clone(), "/api/market").await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        for (symbol, eps) in [
+            ("BBCA", 467.0),
+            ("BBRI", 398.0),
+            ("BMRI", 603.23),
+            ("TLKM", 179.83),
+            ("ASII", 810.0),
+        ] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri(format!("/api/fundamentals?symbol={symbol}"))
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "public, max-age=3600"
+            );
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["schema"], "idx.fundamentals.snapshot.v1");
+            assert_eq!(body["stale"], false);
+            assert_eq!(body["data"]["symbol"], symbol);
+            let snapshot = &body["data"]["snapshot"];
+            assert_eq!(snapshot["period"], "annual");
+            assert_eq!(snapshot["period_end"], "2025-12-31");
+            assert_eq!(snapshot["market_as_of"], "2025-12-30");
+            assert_eq!(snapshot["verified_on"], "2026-12-19");
+            assert!(snapshot["sources"]["statements"]
+                .as_str()
+                .unwrap()
+                .starts_with("https://"));
+            assert_eq!(
+                snapshot["metrics"]["eps_basic_idr_per_share"].as_f64(),
+                Some(eps)
+            );
+            if symbol == "BBCA" {
+                let metrics = &snapshot["metrics"];
+                assert_eq!(
+                    metrics["market_cap_idr"].as_f64(),
+                    Some(995_446_000_000_000.0)
+                );
+                assert!(
+                    (metrics["pe_fiscal_close_multiple"].as_f64().unwrap() - 8075.0 / 467.0).abs()
+                        < 1e-10
+                );
+                assert!(
+                    (metrics["price_to_book_multiple"].as_f64().unwrap() - 995_446.0 / 281_466.478)
+                        .abs()
+                        < 1e-10
+                );
+            }
         }
     }
 

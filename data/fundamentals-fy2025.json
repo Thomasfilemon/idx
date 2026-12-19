@@ -1,0 +1,65 @@
+{
+  "period_end": "2025-12-31",
+  "market_as_of": "2025-12-30",
+  "verified_on": "2026-12-19",
+  "issuers": [
+    {
+      "symbol": "BBCA",
+      "income": { "eps_basic": 467 },
+      "balance": { "stockholders_equity": 281466478000000 },
+      "close_idr": 8075,
+      "market_cap_idr": 995446000000000,
+      "sources": {
+        "statements": "https://www.bca.co.id/-/media/Feature/Report/File/S8/Laporan%20Tahunan/2026/20260212-BCA-AR-2025-EN.pdf#page=459",
+        "equity": "https://www.bca.co.id/-/media/Feature/Report/File/S8/Laporan%20Tahunan/2026/20260212-BCA-AR-2025-EN.pdf#page=457",
+        "shares": "https://www.bca.co.id/-/media/Feature/Report/File/S8/Laporan%20Tahunan/2026/20260212-BCA-AR-2025-EN.pdf#page=17"
+      }
+    },
+    {
+      "symbol": "BBRI",
+      "income": { "eps_basic": 398 },
+      "balance": { "stockholders_equity": 324033858000000 },
+      "close_idr": 3660,
+      "market_cap_idr": 554710000000000,
+      "sources": {
+        "statements": "https://www.ir-bri.com/misc/AR/flipbook/AR2025-EN/1391/",
+        "equity": "https://www.ir-bri.com/financial_highlights.html",
+        "shares": "https://www.ir-bri.com/misc/AR/flipbook/AR2025-EN/35/"
+      }
+    },
+    {
+      "symbol": "BMRI",
+      "income": { "eps_basic": 603.23 },
+      "balance": {},
+      "close_idr": 5100,
+      "market_cap_idr": 476000000000000,
+      "sources": {
+        "statements": "https://www.bankmandiri.co.id/documents/38268824/0/AR%2Bof%2BBank%2BMandiri%2BFY%2B2025%2Bpage%2B890-987.pdf/5aad601b-5cd9-d293-3ba8-020ffd3c4b67?t=1781237764327#page=70",
+        "shares": "https://www.bankmandiri.co.id/documents/20143/571784404/%5BFINAL%2B-%2B2904%5D%2BANNUAL%2BREPORT%2BBMRI%2B2025.pdf/f8ea17e5-d44d-5593-6332-38437caad9f8?t=1777513856218&version=1.0#page=43"
+      }
+    },
+    {
+      "symbol": "TLKM",
+      "income": { "eps_basic": 179.83 },
+      "balance": { "stockholders_equity": 130685000000000 },
+      "close_idr": 3480,
+      "market_cap_idr": 344705000000000,
+      "sources": {
+        "statements": "https://www.telkom.co.id/minio/show/data/lampiran/1778544388122_original_LK-Konsolidasian-Telkom-Tahun-2025-Audited-Bahasa.pdf#page=88",
+        "equity": "https://www.telkom.co.id/minio/show/data/lampiran/1778544447359_original_LK-Konsolidasian-Telkom-Tahun-2025-Audited-Eng.pdf#page=125",
+        "shares": "https://www.telkom.co.id/minio/show/data/lampiran/1778677674968_original_TLKM-2025AR-fullbook-54-00-hires.pdf#page=28"
+      }
+    },
+    {
+      "symbol": "ASII",
+      "income": { "eps_basic": 810 },
+      "balance": { "stockholders_equity": 228906000000000 },
+      "close_idr": 6700,
+      "market_cap_idr": 271239806000000,
+      "sources": {
+        "statements": "https://r2.astra.co.id/financial-reports/Astra_2025_12_31%20Results%20Release.pdf#page=2",
+        "shares": "https://idx.id/Portals/0/StaticData/NewsAndAnnouncement/ANNOUNCEMENTSTOCK/From_EREP/202604/1956c56761_9fa8c3b1ce.pdf#page=16"
+      }
+    }
+  ]
+}
