@@ -47,3 +47,30 @@ export function completeOhlc(p) {
   return [p.open, p.high, p.low, p.close].every(v => Number.isFinite(v) && v > 0)
     && p.low <= Math.min(p.open, p.close) && p.high >= Math.max(p.open, p.close);
 }
+
+export function historicalRecords(points, sortKey, sortDirection, weekly) {
+  const records = points.map((point, i) => {
+    const previous = points[i - 1];
+    let movement = 0;
+    if (previous && !previous.provisional) {
+      const gap = calendarDay(point.date) - calendarDay(previous.date);
+      const count = point.indicators?.observations;
+      const previousCount = previous.indicators?.observations;
+      const hasContinuity = Number.isInteger(count) && Number.isInteger(previousCount);
+      // For data without continuity counts, only compare across ordinary adjacent sessions.
+      const fridayToMonday = gap === 3 && new Date(previous.date).getUTCDay() === 5;
+      const consecutive = weekly ? gap === 7 : count !== 1 &&
+        (hasContinuity ? count === previousCount + 1 : gap === 1 || fridayToMonday);
+      if (consecutive) movement = Math.sign(point.close - previous.close);
+    }
+    return { point, movement };
+  }).reverse();
+  // Preserve newest-first order on ties. Missing values stay last in either direction.
+  if (sortKey) records.sort((a, b) => {
+    const left = a.point[sortKey], right = b.point[sortKey];
+    if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
+    if (!Number.isFinite(right)) return -1;
+    return sortDirection * (left - right);
+  });
+  return records;
+}

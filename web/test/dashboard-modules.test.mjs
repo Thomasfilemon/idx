@@ -1,5 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { historicalRecords } from "../public/dashboard/history-data.mjs";
+
+test("historical sorting retains chronological moves and omits unavailable comparisons", () => {
+  const points = [
+    { date: "2026-12-11", close: 6, adjusted_close: 6, volume: 0, indicators: { observations: 4 } },
+    { date: "2026-12-14", close: 8, adjusted_close: null, volume: 200, indicators: { observations: 5 } },
+    { date: "2026-12-15", close: 7, adjusted_close: 7, volume: null, indicators: { observations: 6 } },
+    { date: "2026-12-17", close: 9, adjusted_close: 7, volume: 100, indicators: { observations: 1 } },
+    { date: "2026-12-18", close: 9, adjusted_close: 8, volume: 100, provisional: true },
+  ];
+  const records = (sort, direction) => historicalRecords(points, sort, direction, false)
+    .map(({ point, movement }) => [point.date.slice(-2), movement]);
+  assert.deepEqual(records(), [["18", 0], ["17", 0], ["15", -1], ["14", 1], ["11", 0]]);
+  assert.deepEqual(records("close", -1), [["18", 0], ["17", 0], ["14", 1], ["15", -1], ["11", 0]]);
+  assert.deepEqual(records("adjusted_close", 1), [["11", 0], ["17", 0], ["15", -1], ["18", 0], ["14", 1]]);
+  assert.deepEqual(records("volume", -1), [["14", 1], ["18", 0], ["17", 0], ["11", 0], ["15", -1]]);
+  assert.deepEqual(records("volume", 1), [["11", 0], ["18", 0], ["17", 0], ["14", 1], ["15", -1]]);
+  assert.deepEqual(historicalRecords([
+    { date: "2026-11-23", close: 7 },
+    { date: "2026-12-07", close: 8 },
+    { date: "2026-12-14", close: 9 },
+  ], undefined, undefined, true).map(record => record.movement), [1, 0, 0]);
+});
 import { segments } from "../public/dashboard/indicator-series.mjs";
 import { createApi, ensureEnvelope } from "../public/dashboard/api.mjs";
 import { createFormatting } from "../public/dashboard/format.mjs";

@@ -175,27 +175,92 @@
                     <label data-indicator="rsi14"><input type="checkbox" value="rsi14"><span class="indicator-dot" aria-hidden="true"></span><span>RSI14</span></label>
                     <label data-indicator="macd"><input type="checkbox" value="macd"><span class="indicator-dot" aria-hidden="true"></span><span>MACD</span></label>
                   </fieldset>
-                  <p id="daily-notice" class="notice" data-en="Indicators use reported daily closes. Missing sessions in the verified 2026–2027 calendar reset the calculation; earlier observations are provider-reported.">Indikator memakai penutupan harian provider. Sesi yang hilang pada kalender terverifikasi 2026–2027 mengulang perhitungan; data lama mengikuti observasi provider.</p>
-                  <p id="weekly-notice" class="notice" hidden data-en="Weekly indicators use reported weekly closes. Missing weeks reset calculation; the current week is provisional. Older weekly data is provider-reported and not verified against the exchange calendar.">Indikator mingguan menggunakan penutupan mingguan provider. Minggu yang hilang mengulang perhitungan; minggu berjalan bersifat sementara. Data mingguan lama belum diverifikasi dengan kalender bursa.</p>
-                  <p id="indicator-readout" class="notice"></p>
+                  <div class="indicator-disclaimer">
+                    <span class="indicator-info" aria-hidden="true">i</span>
+                    <p id="daily-notice" class="notice" data-en="Indicators use reported daily closes. Missing sessions in the verified 2026–2027 calendar reset the calculation; earlier observations are provider-reported.">Indikator memakai penutupan harian provider. Sesi yang hilang pada kalender terverifikasi 2026–2027 mengulang perhitungan; data lama mengikuti observasi provider.</p>
+                    <p id="weekly-notice" class="notice" hidden data-en="Weekly indicators use reported weekly closes. Missing weeks reset calculation; the current week is provisional. Older weekly data is provider-reported and not verified against the exchange calendar.">Indikator mingguan menggunakan penutupan mingguan provider. Minggu yang hilang mengulang perhitungan; minggu berjalan bersifat sementara. Data mingguan lama belum diverifikasi dengan kalender bursa.</p>
+                  </div>
 <!-- end pages -->
-                  <p id="history-dates" class="notice"></p>
-                  <p id="history-currency" class="notice"></p>
-                  <p class="notice" data-en="Chart uses provider prices. Adjusted close is listed separately when available.">Grafik memakai harga asli provider. Harga penutupan disesuaikan tersedia terpisah jika dikirim provider.</p>
-                  <small><a href="https://www.tradingview.com/" rel="noopener">TradingView Lightweight Charts™ · © 2025 TradingView, Inc.</a></small>
-                  <figure><figcaption data-en="Provider closing price">Harga penutupan dari provider</figcaption>
-                    <svg viewBox="0 0 400 116" preserveAspectRatio="none" aria-hidden="true"><path id="history-price-path"></path><path id="history-price-guide" class="history-guide"></path></svg>
-                    <p id="history-price-range" class="notice"></p>
-                  </figure>
-                  <figure><figcaption data-en="Volume (shares)">Volume (saham)</figcaption>
-                    <svg viewBox="0 0 400 65" preserveAspectRatio="none" aria-hidden="true"><path id="history-volume-path"></path><path id="history-volume-guide" class="history-guide"></path></svg>
-                    <p id="history-volume-range" class="notice"></p>
-                  </figure>
-                  <label for="history-point" data-en="Inspect an observation">Lihat observasi</label>
-                  <input id="history-point" class="history-point" type="range" min="0" max="0" value="0" aria-describedby="history-observation">
-                  <p id="history-observation" class="notice"></p>
-                  <details id="history-records"><summary data-en="View historical records">Lihat data historis</summary>
-                    <div class="history-table"><table aria-label="Data historis" data-en-aria-label="Historical records"><thead><tr><th scope="col" data-en="Date (WIB)">Tanggal (WIB)</th><th scope="col" data-en="Close">Penutupan</th><th scope="col" data-en="Adjusted close">Penutupan disesuaikan</th><th scope="col">Volume</th></tr></thead><tbody id="history-rows"></tbody></table></div>
+                  <div class="history-meta">
+<!-- pages stock -->
+                    <div class="history-card history-meta-primary stock-history-only">
+                      <span class="history-card-label" data-en="Observation date">Tanggal observasi</span>
+                      <p id="indicator-readout" class="notice"></p>
+                    </div>
+<!-- end pages -->
+                    <div class="history-card history-meta-primary">
+                      <span class="history-card-label stock-history-only" data-en="Data range">Rentang data</span>
+                      <p id="history-dates" class="notice"><time id="history-range-start"></time> – <time id="history-range-end"></time><span id="history-range-count"></span></p>
+                    </div>
+                    <div class="history-card">
+                      <span class="history-card-label stock-history-only" data-en="Currency">Mata uang</span>
+                      <p id="history-currency" class="notice"></p>
+                    </div>
+                    <div class="history-attribution">
+                      <p class="notice" data-en="Chart uses provider prices. Adjusted close is listed separately when available.">Grafik memakai harga asli provider. Harga penutupan disesuaikan tersedia terpisah jika dikirim provider.</p>
+                      <small><a href="https://www.tradingview.com/" rel="noopener">TradingView Lightweight Charts™ · © 2025 TradingView, Inc.</a></small>
+                    </div>
+                    <figure class="history-card">
+                      <figcaption data-en="Provider closing price">Harga penutupan dari provider</figcaption>
+                      <svg viewBox="0 0 400 116" preserveAspectRatio="none" aria-hidden="true"><path id="history-price-path"></path><path id="history-price-guide" class="history-guide"></path></svg>
+                      <p id="history-price-range" class="notice"></p>
+                    </figure>
+                    <figure class="history-card">
+                      <figcaption data-en="Volume (shares)">Volume (saham)</figcaption>
+                      <svg viewBox="0 0 400 65" preserveAspectRatio="none" aria-hidden="true"><path id="history-volume-path"></path><path id="history-volume-guide" class="history-guide"></path></svg>
+                      <p id="history-volume-range" class="notice"></p>
+                    </figure>
+                  </div>
+                  <div class="history-inspector">
+                    <label for="history-point" data-en="Inspect an observation">Lihat observasi</label>
+                    <input id="history-point" class="history-point" type="range" min="0" max="0" value="0" aria-describedby="history-observation-text">
+<!-- pages stock -->
+                    <div class="history-slider-dates stock-history-only" aria-hidden="true">
+                      <time id="history-first-date"></time><time id="history-last-date"></time>
+                    </div>
+                    <div id="history-observation" class="history-card stock-history-only">
+                      <div class="history-observation-heading">
+                        <span data-en="Selected date">Tanggal terpilih</span> <time id="history-observation-date"></time>
+                      </div>
+                      <p id="history-provisional" class="notice" hidden data-en="Provisional when fetched (*)">Sementara saat data diambil (*)</p>
+                      <dl class="history-observation-values">
+                        <div><dt data-en="Close">Penutupan</dt><dd id="history-observation-close"></dd></div>
+                        <div><dt data-en="Open">Pembukaan</dt><dd id="history-observation-open"></dd></div>
+                        <div><dt data-en="High">Tertinggi</dt><dd id="history-observation-high"></dd></div>
+                        <div><dt data-en="Low">Terendah</dt><dd id="history-observation-low"></dd></div>
+                        <div><dt>Volume</dt><dd id="history-observation-volume"></dd></div>
+                      </dl>
+                    </div>
+<!-- end pages -->
+                    <p id="history-observation-text" class="notice"></p>
+                  </div>
+                  <details id="history-records">
+                    <summary id="history-records-summary">
+                      <span data-en="View historical records">Lihat data historis</span>
+                      <span id="history-record-count" class="stock-history-only" role="status"></span>
+                    </summary>
+                    <div class="history-table" role="region" aria-label="Data historis" data-en-aria-label="Historical records" tabindex="0">
+                      <table aria-label="Data historis" data-en-aria-label="Historical records">
+                        <thead><tr>
+                          <th scope="col" id="history-date-heading" data-en="Date (WIB)">Tanggal (WIB)</th>
+                          <th scope="col" id="history-sort-close-heading">
+                            <span class="history-static-header" data-en="Close">Penutupan</span>
+                            <button class="history-sort stock-history-only" id="history-sort-close" type="button"><span data-en="Close">Penutupan</span><span aria-hidden="true">↕</span></button>
+                          </th>
+                          <th scope="col" id="history-sort-adjusted_close-heading">
+                            <span class="history-static-header" data-en="Adjusted close">Penutupan disesuaikan</span>
+                            <button class="history-sort stock-history-only" id="history-sort-adjusted_close" type="button"><span data-en="Adjusted close">Penutupan disesuaikan</span><span aria-hidden="true">↕</span></button>
+                          </th>
+                          <th scope="col" id="history-sort-volume-heading">
+                            <span class="history-static-header" data-en="Volume">Volume</span>
+                            <button class="history-sort stock-history-only" id="history-sort-volume" type="button"><span data-en="Volume">Volume</span><span aria-hidden="true">↕</span></button>
+                          </th>
+                        </tr></thead>
+                        <tbody id="history-rows"></tbody>
+                      </table>
+                    </div>
+                    <button id="history-records-more" class="action-button stock-history-only" type="button" hidden><span aria-hidden="true">☷</span><span id="history-records-more-label" data-en="Show more historical records">Lihat lebih banyak data historis</span></button>
+                    <p id="history-records-error" class="notice stock-history-only" role="status" hidden></p>
                   </details>
                 </div>
               </details>
