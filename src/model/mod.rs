@@ -360,8 +360,13 @@ pub struct Quote {
     /// Trailing twelve months earnings per share.
     pub eps_ttm: Option<f64>,
     pub price_to_book: Option<f64>,
-    /// Trailing dividend yield in percent, e.g. `6.27`.
+    /// Provider's legacy quote dividend yield, expressed as percent.
     pub dividend_yield_pct: Option<f64>,
+    /// Explicit trailing annual yield for Screener. The CLI quote contract
+    /// continues to expose the legacy provider field.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub trailing_dividend_yield_pct: Option<f64>,
     pub week52_high: Option<f64>,
     pub week52_low: Option<f64>,
     pub sma50: Option<f64>,
@@ -413,6 +418,7 @@ impl Quote {
             eps_ttm: None,
             price_to_book: None,
             dividend_yield_pct: None,
+            trailing_dividend_yield_pct: None,
             week52_high: None,
             week52_low: None,
             sma50: None,

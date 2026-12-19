@@ -319,11 +319,13 @@ pub fn mark_behind(quotes: &mut [Quote], latest: NaiveDate) {
     }
 }
 
+pub const QUOTE_BATCH_SIZE: usize = 150;
+
 /// Quotes for a whole universe in batches. Batches that fail with NotFound
 /// are skipped; any other failure is fatal because the quotes are the base
 /// data. Returns the quotes and the number of symbols that answered.
 pub async fn quotes_all(p: &dyn Provider, symbols: &[Symbol]) -> Result<Sourced<Vec<Quote>>> {
-    let batches: Vec<&[Symbol]> = symbols.chunks(150).collect();
+    let batches: Vec<&[Symbol]> = symbols.chunks(QUOTE_BATCH_SIZE).collect();
     let results = join_all(batches.iter().map(|b| p.quotes(b))).await;
     let mut out = Sourced::fresh(Vec::<Quote>::new(), p.name());
     out.cached = true;
@@ -377,6 +379,10 @@ pub struct MarketWithMoverFallback {
     pub overview: MarketOverview,
     pub gainers_fallback: bool,
     pub losers_fallback: bool,
+    pub screen_rows: Vec<ScreenRow>,
+    pub screen_sources: std::collections::BTreeMap<Symbol, String>,
+    pub quote_times: std::collections::BTreeMap<Symbol, chrono::DateTime<chrono::FixedOffset>>,
+    pub index_as_of: Option<chrono::DateTime<chrono::FixedOffset>>,
 }
 
 /// REST board: rank traded quotes from the same snapshot if missing market
@@ -454,12 +460,14 @@ async fn market_overview_inner(
     );
     let mut out = quotes?;
     let mut index_row = None;
+    let mut index_as_of = None;
     let mut market_state = None;
     match index_q {
         Ok(s) => {
             out.absorb(&s);
             if let Some(q) = s.data.first() {
                 market_state = q.market_state.clone();
+                index_as_of = q.market_time;
                 index_row = Some(MarketRow::from_quote(q, None));
             }
         }
@@ -472,7 +480,12 @@ async fn market_overview_inner(
         .filter(|q| q.price.is_some() && q.change_pct.is_some())
         .map(|q| MarketRow::from_quote(q, names.get(&q.symbol).copied().flatten()))
         .collect();
-    let as_of = out.data.iter().filter_map(|q| q.market_time).max();
+    let as_of = out
+        .data
+        .iter()
+        .filter(|q| q.price.is_some() && q.change_pct.is_some())
+        .filter_map(|q| q.market_time)
+        .max();
     let chg = |r: &MarketRow| r.change_pct.unwrap_or(0.0);
     let (gainers, gainers_fallback) =
         rank_market_movers(&rows, top, liquid_floor, true, allow_fallback);
@@ -512,10 +525,42 @@ async fn market_overview_inner(
         most_active: take(by_value),
         heavyweights: take(by_cap),
     };
+    let screen_rows = if allow_fallback {
+        out.data
+            .iter()
+            .map(|q| {
+                let mut row = scr::row_from_quote(q, names.get(&q.symbol).copied().flatten());
+                row.dividend_yield_pct = q.trailing_dividend_yield_pct;
+                row
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let screen_sources = if allow_fallback {
+        out.data
+            .iter()
+            .map(|q| (q.symbol.clone(), q.source.clone()))
+            .collect()
+    } else {
+        Default::default()
+    };
+    let quote_times = if allow_fallback {
+        out.data
+            .iter()
+            .filter_map(|q| q.market_time.map(|at| (q.symbol.clone(), at)))
+            .collect()
+    } else {
+        Default::default()
+    };
     Ok(out.map(|_| MarketWithMoverFallback {
         overview: data,
         gainers_fallback,
         losers_fallback,
+        screen_rows,
+        screen_sources,
+        quote_times,
+        index_as_of,
     }))
 }
 

@@ -1,5 +1,6 @@
 //! Standalone HTTP API for Thomas IDX Lab.
 use std::{
+    collections::{BTreeMap, BTreeSet},
     net::SocketAddr,
     sync::Arc,
     time::{Duration, Instant},
@@ -15,11 +16,14 @@ use axum::{
 };
 use chrono::{DateTime, Datelike, Months, NaiveDate, Timelike, Utc, Weekday};
 use idx::{
-    analysis::technical::{daily_indicators, DailyIndicators},
+    analysis::{
+        screen as screening,
+        technical::{daily_indicators, DailyIndicators},
+    },
     cli::{build_context, GlobalOpts},
     error::IdxError,
     holidays,
-    model::{Interval, MarketOverview, Period, Symbol},
+    model::{Interval, MarketOverview, Period, ScreenRow, StaleReason, Symbol},
     output::json::{Envelope, SCHEMA_MARKET, SCHEMA_QUOTES},
     providers::Provider,
     service,
@@ -27,13 +31,92 @@ use idx::{
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::sync::{Mutex, Semaphore};
+use sha2::{Digest, Sha256};
+use tokio::sync::{Mutex, RwLock, Semaphore};
 
 const TIMEOUT: Duration = Duration::from_secs(25);
-const MARKET_TTL: Duration = Duration::from_secs(60);
-const FAILURE_TTL: Duration = Duration::from_secs(5);
+const MARKET_TTL: Duration = Duration::from_secs(180);
+const CLOSED_MARKET_TTL: Duration = Duration::from_secs(900);
+const CHART_INTERVAL: Duration = Duration::from_secs(900);
+const CLOSED_CHART_INTERVAL: Duration = Duration::from_secs(3600);
+const FAILURE_TTL: Duration = Duration::from_secs(60);
+const COLD_CHART_RETRY: Duration = Duration::from_secs(180);
+const LIVE_FRESH_MINUTES: i64 = 5;
+const LIVE_MAX_MINUTES: i64 = 15;
+const ABSOLUTE_MAX_DAYS: i64 = 7;
 type ApiError = (StatusCode, Json<Value>);
 type MarketResult = Result<Envelope<service::MarketWithMoverFallback>, ApiError>;
+
+#[derive(Clone)]
+struct ScreenSnapshot {
+    id: String,
+    expires: Instant,
+    envelope: Envelope<service::MarketWithMoverFallback>,
+}
+
+#[derive(Default, serde::Serialize)]
+struct FieldFreshness {
+    sources: BTreeSet<String>,
+    oldest_fetched_at: Option<DateTime<Utc>>,
+    newest_fetched_at: Option<DateTime<Utc>>,
+    oldest_source_record_update: Option<DateTime<Utc>>,
+    newest_source_record_update: Option<DateTime<Utc>>,
+    as_of_unverified: usize,
+    stale: usize,
+    retained: usize,
+}
+
+#[derive(Clone, Copy)]
+enum ScreenAccess {
+    Disabled,
+    Preview([u8; 32]),
+}
+
+impl ScreenAccess {
+    fn permits(self, headers: &axum::http::HeaderMap) -> bool {
+        let Self::Preview(expected) = self else {
+            return false;
+        };
+        let Some(value) = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+        else {
+            return false;
+        };
+        if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
+        let supplied = Sha256::digest(value.as_bytes());
+        supplied
+            .iter()
+            .zip(expected)
+            .fold(0, |difference, (a, b)| difference | (a ^ b))
+            == 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SnapshotStatus {
+    Trading,
+    LastSession,
+    SessionBreak,
+    Delayed,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SnapshotValidity {
+    status: SnapshotStatus,
+    until: DateTime<Utc>,
+    fresh_until: Option<DateTime<Utc>>,
+}
+
+#[derive(Default)]
+struct MarketCache {
+    entry: Option<(Instant, Option<bool>, MarketResult)>,
+    last_full_attempt: Option<Instant>,
+}
 
 #[derive(Clone)]
 struct AppState {
@@ -42,7 +125,11 @@ struct AppState {
     index: Symbol,
     quote_slots: Arc<Semaphore>,
     history_slots: Arc<Semaphore>,
-    market: Arc<Mutex<Option<(Instant, MarketResult)>>>,
+    market: Arc<Mutex<MarketCache>>,
+    screen_snapshot: Arc<RwLock<Option<ScreenSnapshot>>>,
+    upstream_budget: usize,
+    screen_access: ScreenAccess,
+    market_clock: fn() -> DateTime<Utc>,
 }
 
 #[derive(Deserialize)]
@@ -498,6 +585,507 @@ fn market_open(now: DateTime<Utc>) -> Option<bool> {
     )
 }
 
+fn snapshot_validity(
+    observed: Option<DateTime<chrono::FixedOffset>>,
+    now: DateTime<Utc>,
+) -> Option<SnapshotValidity> {
+    let observed = observed?.with_timezone(&Utc);
+    let absolute_end = observed + chrono::Duration::days(ABSOLUTE_MAX_DAYS);
+    if observed > now + chrono::Duration::minutes(1) || now >= absolute_end {
+        return None;
+    }
+    let wib = idx::model::wib();
+    let local = now.with_timezone(&wib);
+    let today = local.date_naive();
+    let observation_day = observed.with_timezone(&wib).date_naive();
+    if observation_day > today || !holidays::is_trading_day(observation_day) {
+        return None;
+    }
+    let minute = local.hour() * 60 + local.minute();
+    let morning_end = if local.weekday() == Weekday::Fri {
+        690
+    } else {
+        720
+    };
+    let afternoon_start = if local.weekday() == Weekday::Fri {
+        840
+    } else {
+        810
+    };
+    let at = |day: NaiveDate, minutes: u32| {
+        day.and_hms_opt(minutes / 60, minutes % 60, 0)
+            .and_then(|date| date.and_local_timezone(wib).single())
+            .map(|date| date.with_timezone(&Utc))
+    };
+    let at_completed_close =
+        |day| observation_day == day && observed >= at(day, 949).unwrap_or(observed);
+    let (status, until, fresh_until) = match market_open(now) {
+        Some(true) => {
+            let afternoon = minute >= afternoon_start;
+            let opening = at(today, if afternoon { afternoon_start } else { 540 })?;
+            let closes = at(today, if afternoon { 950 } else { morning_end })?;
+            if observation_day < today
+                && (afternoon || !at_completed_close(holidays::latest_session(now)))
+            {
+                return None;
+            }
+            let deadline = (observed + chrono::Duration::minutes(LIVE_MAX_MINUTES))
+                .max(opening + chrono::Duration::minutes(LIVE_MAX_MINUTES));
+            let fresh = observed + chrono::Duration::minutes(LIVE_FRESH_MINUTES);
+            if observation_day == today && observed >= opening && now < fresh {
+                (
+                    SnapshotStatus::Trading,
+                    deadline.min(closes),
+                    Some(fresh.min(closes)),
+                )
+            } else {
+                (SnapshotStatus::Delayed, deadline.min(closes), None)
+            }
+        }
+        Some(false) => {
+            let completed = holidays::latest_session(now);
+            let session_end = holidays::SESSION_END_SECS / 60;
+            if holidays::is_trading_day(today) && (morning_end..session_end).contains(&minute) {
+                if observation_day != today {
+                    return None;
+                }
+                let next = if minute < afternoon_start {
+                    afternoon_start
+                } else {
+                    session_end
+                };
+                (SnapshotStatus::SessionBreak, at(today, next)?, None)
+            } else {
+                if !at_completed_close(completed) {
+                    return None;
+                }
+                let next_day = if holidays::is_trading_day(today) && minute < 540 {
+                    today
+                } else {
+                    holidays::next_trading_day(today.succ_opt()?)
+                };
+                (SnapshotStatus::LastSession, at(next_day, 540)?, None)
+            }
+        }
+        None => (
+            SnapshotStatus::Delayed,
+            observed + chrono::Duration::minutes(LIVE_MAX_MINUTES),
+            None,
+        ),
+    };
+    let until = until.min(absolute_end);
+    (now < until).then_some(SnapshotValidity {
+        status,
+        until,
+        fresh_until: fresh_until.map(|fresh| fresh.min(until)),
+    })
+}
+
+fn snapshot_expired() -> ApiError {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "market_snapshot_expired",
+        "Market data is older than the last usable session.",
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenQuery {
+    #[serde(default)]
+    filter: String,
+    sort: Option<String>,
+    #[serde(default)]
+    ascending: bool,
+    limit: Option<usize>,
+    #[serde(default)]
+    offset: usize,
+    snapshot: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+struct ScreenPage {
+    snapshot: String,
+    as_of: Option<DateTime<chrono::FixedOffset>>,
+    universe: usize,
+    quoted: usize,
+    total_matches: usize,
+    field_coverage: BTreeMap<&'static str, usize>,
+    field_freshness: BTreeMap<&'static str, FieldFreshness>,
+    snapshot_status: SnapshotStatus,
+    valid_until: DateTime<Utc>,
+    fresh_until: Option<DateTime<Utc>>,
+    quote_times: BTreeMap<Symbol, DateTime<chrono::FixedOffset>>,
+    quote_sources: BTreeMap<Symbol, String>,
+    unavailable_fields: Vec<&'static str>,
+    next_offset: Option<usize>,
+    rows: Vec<ScreenRow>,
+}
+
+const SCREEN_KEYS: [screening::Key; 6] = {
+    use screening::Key::*;
+    [Price, Chg, Volume, Mcap, Pe, Div]
+};
+
+fn screen_key(key: screening::Key) -> bool {
+    SCREEN_KEYS.contains(&key)
+}
+
+fn field_coverage(rows: &[ScreenRow]) -> std::collections::BTreeMap<&'static str, usize> {
+    SCREEN_KEYS
+        .into_iter()
+        .map(|key| {
+            (
+                key.name(),
+                rows.iter()
+                    .filter(|r| screening::numeric(r, key).is_some())
+                    .count(),
+            )
+        })
+        .collect()
+}
+
+fn screen_rows(data: &mut service::MarketWithMoverFallback) {
+    let Some(session) = data.overview.as_of.map(|at| at.date_naive()) else {
+        data.screen_rows.clear();
+        return;
+    };
+    data.screen_rows = data
+        .screen_rows
+        .drain(..)
+        .filter_map(|row| {
+            let at = data.quote_times.get(&row.symbol)?;
+            if at.date_naive() != session || row.currency.as_deref() != Some("IDR") {
+                return None;
+            }
+            let price =
+                screening::numeric(&row, screening::Key::Price).filter(|value| *value > 0.0)?;
+            let change = screening::numeric(&row, screening::Key::Chg)?;
+            let mut quote = idx::model::Quote::empty(row.symbol, "");
+            quote.price = Some(price);
+            quote.change_pct = Some(change);
+            quote.currency = row.currency;
+            Some(screening::row_from_quote(&quote, row.name.as_deref()))
+        })
+        .collect();
+}
+
+fn freshness(
+    envelope: &Envelope<service::MarketWithMoverFallback>,
+    now: DateTime<Utc>,
+) -> BTreeMap<&'static str, FieldFreshness> {
+    let mut groups: BTreeMap<_, _> = SCREEN_KEYS
+        .iter()
+        .map(|key| (key.name(), FieldFreshness::default()))
+        .collect();
+    for key in [screening::Key::Price, screening::Key::Chg] {
+        let group = groups
+            .get_mut(key.name())
+            .expect("quoted field has metadata");
+        for row in &envelope.data.screen_rows {
+            if let Some(source) = envelope.data.screen_sources.get(&row.symbol) {
+                group.sources.insert(source.clone());
+            }
+            group.oldest_fetched_at = Some(envelope.fetched_at);
+            group.newest_fetched_at = Some(envelope.fetched_at);
+            let at = envelope
+                .data
+                .quote_times
+                .get(&row.symbol)
+                .map(|value| value.with_timezone(&Utc));
+            group.stale += usize::from(
+                envelope.stale
+                    || (market_open(now) != Some(false)
+                        && at.is_none_or(|at| {
+                            now >= at + chrono::Duration::minutes(LIVE_FRESH_MINUTES)
+                        })),
+            );
+        }
+    }
+    groups
+}
+
+async fn screen(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    query: Result<Query<ScreenQuery>, QueryRejection>,
+) -> Result<Json<Envelope<ScreenPage>>, ApiError> {
+    if !state.screen_access.permits(&headers) {
+        return Err(error(
+            StatusCode::NOT_FOUND,
+            "screen_disabled",
+            "Stock Screener is not publicly available.",
+        ));
+    }
+    let invalid = || {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_screen_query",
+            "Invalid filters, sort or page.",
+        )
+    };
+    let Query(query) = query.map_err(|_| invalid())?;
+    let sort = screening::Key::parse(query.sort.as_deref().unwrap_or("price"))
+        .filter(|key| screen_key(*key))
+        .ok_or_else(invalid)?;
+    let limit = query.limit.unwrap_or(25);
+    if !(1..=100).contains(&limit)
+        || query.offset > state.universe.len()
+        || (query.offset > 0 && query.snapshot.is_none())
+        || query.filter.split([',', ';']).count() > 8
+    {
+        return Err(invalid());
+    }
+    let filters = screening::parse_filters(&query.filter).map_err(|_| invalid())?;
+    if filters.iter().any(|f| {
+        !screen_key(f.key) || !matches!(f.value, screening::Value::Num(n) if n.is_finite())
+    }) {
+        return Err(invalid());
+    }
+    if query.snapshot.is_none() {
+        // Market and an unpinned Screener request use the same lock and refresh.
+        refresh_market(&state).await?;
+    }
+    let ScreenSnapshot {
+        id: snapshot,
+        expires,
+        mut envelope,
+    } = state.screen_snapshot.read().await.clone().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "screen_snapshot_unavailable",
+            "Market data has no usable stock quotes yet. Retry shortly.",
+        )
+    })?;
+    envelope.cached = true;
+    envelope.stale |= Instant::now() >= expires;
+    if query.snapshot.as_deref().is_some_and(|id| id != snapshot) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "snapshot_expired",
+            "Snapshot changed. Reload the first page.",
+        ));
+    }
+    let now = (state.market_clock)();
+    let validity = snapshot_validity(envelope.data.overview.as_of, now).ok_or_else(|| {
+        if query.snapshot.is_some() {
+            error(
+                StatusCode::CONFLICT,
+                "snapshot_expired",
+                "Snapshot expired. Reload the first page.",
+            )
+        } else {
+            snapshot_expired()
+        }
+    })?;
+    envelope.stale |= validity.status == SnapshotStatus::Delayed;
+    screen_rows(&mut envelope.data);
+    let field_coverage = field_coverage(&envelope.data.screen_rows);
+    let field_freshness = freshness(&envelope, now);
+    let mut rows = envelope.data.screen_rows;
+    let quoted = rows.len();
+    let mut unavailable_fields: Vec<_> = filters
+        .iter()
+        .map(|f| f.key.name())
+        .chain(std::iter::once(sort.name()))
+        .filter(|key| field_coverage.get(key) == Some(&0))
+        .collect();
+    unavailable_fields.sort_unstable();
+    unavailable_fields.dedup();
+    if unavailable_fields.is_empty() {
+        rows.retain(|row| screening::matches(row, &filters));
+    } else {
+        rows.clear();
+    }
+    screening::sort_rows(&mut rows, sort, !query.ascending);
+    let total_matches = rows.len();
+    let end = query.offset + limit;
+    let rows: Vec<_> = rows.into_iter().skip(query.offset).take(limit).collect();
+    let quote_times = rows
+        .iter()
+        .filter_map(|row| {
+            envelope
+                .data
+                .quote_times
+                .get(&row.symbol)
+                .map(|at| (row.symbol.clone(), *at))
+        })
+        .collect();
+    let quote_sources = rows
+        .iter()
+        .filter_map(|row| {
+            envelope
+                .data
+                .screen_sources
+                .get(&row.symbol)
+                .map(|source| (row.symbol.clone(), source.clone()))
+        })
+        .collect();
+    let data = ScreenPage {
+        snapshot,
+        as_of: envelope.data.overview.as_of,
+        universe: envelope.data.overview.universe,
+        quoted,
+        total_matches,
+        field_coverage,
+        field_freshness,
+        snapshot_status: validity.status,
+        valid_until: validity.until,
+        fresh_until: validity.fresh_until,
+        quote_times,
+        quote_sources,
+        unavailable_fields,
+        next_offset: (end < total_matches).then_some(end),
+        rows,
+    };
+    Ok(Json(Envelope {
+        schema: "idx.screen-page.v1".into(),
+        provider: envelope.provider,
+        fetched_at: envelope.fetched_at,
+        cached: envelope.cached,
+        stale: envelope.stale,
+        stale_reason: envelope.stale_reason,
+        warnings: envelope.warnings,
+        data,
+    }))
+}
+
+async fn stale_market(state: &AppState, failure: ApiError) -> MarketResult {
+    let previous = state.screen_snapshot.read().await;
+    let mut data = previous.as_ref().ok_or(failure)?.envelope.clone();
+    snapshot_validity(data.data.overview.as_of, (state.market_clock)())
+        .ok_or_else(snapshot_expired)?;
+    data.cached = true;
+    data.stale = true;
+    data.stale_reason = Some(StaleReason::FetchFailed);
+    Ok(data)
+}
+
+async fn refresh_market(state: &AppState) -> MarketResult {
+    let mut cache = match tokio::time::timeout(TIMEOUT, state.market.lock()).await {
+        Ok(cache) => cache,
+        Err(_) => return stale_market(state, timed_out()).await,
+    };
+    let wall_clock = (state.market_clock)();
+    let session = market_open(wall_clock);
+    let now = Instant::now();
+    if let Some((expires, last_session, result)) = &cache.entry {
+        if now < *expires && *last_session == session {
+            tracing::debug!(cache_hit = true, "Market snapshot cache");
+            let mut envelope = match result {
+                Ok(data) => data.clone(),
+                Err(err) => return stale_market(state, err.clone()).await,
+            };
+            envelope.cached = true;
+            if snapshot_validity(envelope.data.overview.as_of, wall_clock).is_some() {
+                return Ok(envelope);
+            }
+        }
+    }
+    let previous = state.screen_snapshot.read().await.clone();
+    let closed = session == Some(false);
+    let usable_previous = previous.as_ref().filter(|snapshot| {
+        snapshot_validity(snapshot.envelope.data.overview.as_of, wall_clock).is_some()
+    });
+    let chart_interval = match (usable_previous, closed) {
+        (None, _) => COLD_CHART_RETRY,
+        (Some(_), true) => CLOSED_CHART_INTERVAL,
+        (Some(_), false) => CHART_INTERVAL,
+    };
+    let allow_fallback = cache
+        .last_full_attempt
+        .is_none_or(|last| now.duration_since(last) >= chart_interval);
+    if allow_fallback {
+        cache.last_full_attempt = Some(now);
+    }
+    let (refresh, attempts) = idx::http::track_refresh(
+        state.upstream_budget,
+        allow_fallback,
+        tokio::time::timeout(
+            TIMEOUT,
+            service::market_overview_with_mover_fallback(
+                state.provider.as_ref(),
+                &state.universe,
+                &state.index,
+                10,
+                1e12,
+            ),
+        ),
+    )
+    .await;
+    let validated_at = (state.market_clock)();
+    let result = match refresh {
+        _ if attempts.budget_exhausted => Err(unavailable()),
+        Ok(Ok(data)) if data.data.overview.index.is_none() && data.data.overview.quoted == 0 => {
+            Err(unavailable())
+        }
+        Ok(Ok(data)) if snapshot_validity(data.data.overview.as_of, validated_at).is_none() => {
+            Err(snapshot_expired())
+        }
+        Ok(Ok(data))
+            if usable_previous.is_some_and(|previous| {
+                let before = &previous.envelope.data.overview;
+                let after = &data.data.overview;
+                after.quoted < before.quoted
+                    || (before.index.is_some() && after.index.is_none())
+                    || after.as_of < before.as_of
+                    || (data.stale && data.fetched_at < previous.envelope.fetched_at)
+            }) =>
+        {
+            Err(unavailable())
+        }
+        Ok(Ok(data)) => Ok(public_envelope(SCHEMA_MARKET, data)),
+        Ok(Err(err)) => Err(provider_error(err)),
+        Err(_) => Err(timed_out()),
+    };
+    let ttl = match (&result, closed) {
+        (Err(_), _) if usable_previous.is_some() && closed => CLOSED_MARKET_TTL,
+        (Err(_), _) => FAILURE_TTL,
+        (Ok(_), true) => CLOSED_MARKET_TTL,
+        (Ok(_), false) => MARKET_TTL,
+    };
+    let expires = Instant::now() + ttl;
+    let mut snapshot = state.screen_snapshot.write().await;
+    if let Ok(data) = &result {
+        *snapshot = Some(ScreenSnapshot {
+            id: Utc::now()
+                .timestamp_nanos_opt()
+                .expect("current timestamp fits i64")
+                .to_string(),
+            expires,
+            envelope: data.clone(),
+        });
+    } else if let Some(previous) = snapshot.as_mut() {
+        previous.envelope.stale = true;
+        previous.envelope.stale_reason = Some(StaleReason::FetchFailed);
+    }
+    tracing::info!(
+        provider_requests = attempts.total,
+        authentication_attempts = attempts.cookie,
+        crumb_attempts = attempts.crumb,
+        rich_quote_attempts = attempts.rich_quote,
+        chart_attempts = attempts.chart_quote,
+        other_attempts = attempts.total
+            - attempts.cookie
+            - attempts.crumb
+            - attempts.rich_quote
+            - attempts.chart_quote,
+        cache_hits = attempts.cache_hits,
+        budget_exhausted = attempts.budget_exhausted,
+        allow_fallback,
+        quoted = result.as_ref().ok().map(|data| data.data.overview.quoted),
+        elapsed_ms = now.elapsed().as_millis() as u64,
+        success = result.is_ok(),
+        "Market snapshot refresh"
+    );
+    cache.entry = Some((expires, session, result.clone()));
+    drop(snapshot);
+    match result {
+        Ok(data) => Ok(data),
+        Err(err) => stale_market(state, err).await,
+    }
+}
+
 async fn market(
     State(state): State<AppState>,
     query: axum::extract::RawQuery,
@@ -510,52 +1098,18 @@ async fn market(
         ));
     }
 
-    let mut cache = tokio::time::timeout(TIMEOUT, state.market.lock())
-        .await
-        .map_err(|_| timed_out())?;
-    let result = if let Some((expires, result)) = &*cache {
-        if Instant::now() < *expires {
-            Some(result.clone())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let envelope = if let Some(result) = result {
-        let mut envelope = result?;
-        envelope.cached = true;
-        envelope
-    } else {
-        let result = match tokio::time::timeout(
-            TIMEOUT,
-            service::market_overview_with_mover_fallback(
-                state.provider.as_ref(),
-                &state.universe,
-                &state.index,
-                10,
-                1e12,
-            ),
-        )
-        .await
-        {
-            Ok(Ok(data))
-                if data.data.overview.index.is_none() && data.data.overview.quoted == 0 =>
-            {
-                Err(unavailable())
-            }
-            Ok(Ok(data)) => Ok(public_envelope(SCHEMA_MARKET, data)),
-            Ok(Err(err)) => Err(provider_error(err)),
-            Err(_) => Err(timed_out()),
-        };
-        let ttl = if result.is_ok() {
-            MARKET_TTL
-        } else {
-            FAILURE_TTL
-        };
-        *cache = Some((Instant::now() + ttl, result.clone()));
-        result?
-    };
+    let mut envelope = refresh_market(&state).await?;
+    let now = (state.market_clock)();
+    let validity =
+        snapshot_validity(envelope.data.overview.as_of, now).ok_or_else(snapshot_expired)?;
+    let benchmark = snapshot_validity(envelope.data.index_as_of, now);
+    if benchmark.is_none() {
+        envelope.data.overview.index = None;
+    }
+    envelope.data.overview.behind_session =
+        idx::model::behind_session(envelope.data.overview.as_of, holidays::latest_session(now));
+    envelope.stale |= validity.status == SnapshotStatus::Delayed
+        || benchmark.is_some_and(|value| value.status == SnapshotStatus::Delayed);
     Ok(Json(Envelope {
         schema: envelope.schema,
         provider: envelope.provider,
@@ -568,7 +1122,11 @@ async fn market(
             overview: envelope.data.overview,
             gainers_fallback: envelope.data.gainers_fallback,
             losers_fallback: envelope.data.losers_fallback,
-            market_open: market_open(Utc::now()),
+            market_open: market_open(now),
+            snapshot_status: validity.status,
+            valid_until: benchmark.map_or(validity.until, |value| validity.until.min(value.until)),
+            fresh_until: validity.fresh_until,
+            benchmark_as_of: envelope.data.index_as_of.filter(|_| benchmark.is_some()),
         },
     }))
 }
@@ -578,6 +1136,10 @@ struct MarketData {
     #[serde(flatten)]
     overview: MarketOverview,
     market_open: Option<bool>,
+    snapshot_status: SnapshotStatus,
+    valid_until: DateTime<Utc>,
+    fresh_until: Option<DateTime<Utc>>,
+    benchmark_as_of: Option<DateTime<chrono::FixedOffset>>,
     gainers_fallback: bool,
     losers_fallback: bool,
 }
@@ -588,7 +1150,17 @@ async fn cors(State(origins): State<Arc<[HeaderValue]>>, req: Request, next: Nex
         .get(header::ORIGIN)
         .filter(|origin| origins.contains(origin))
         .cloned();
+    let is_screen = req.uri().path() == "/api/screen";
     let mut response = next.run(req).await;
+    if is_screen {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+        response
+            .headers_mut()
+            .append(header::VARY, HeaderValue::from_static("Authorization"));
+    }
     response
         .headers_mut()
         .append(header::VARY, HeaderValue::from_static("Origin"));
@@ -642,10 +1214,25 @@ async fn limit_api(State(budget): State<Arc<ApiBudget>>, req: Request, next: Nex
     next.run(req).await
 }
 
-fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<HeaderValue>) -> Router {
+fn default_upstream_budget(issuers: usize) -> usize {
+    let batches = issuers.div_ceil(service::QUOTE_BATCH_SIZE) + 1;
+    // One chart per issuer and the index, two rich attempts per batch, and
+    // two cookie/crumb exchanges if the first session is rejected.
+    issuers + 1 + 2 * batches + 4
+}
+
+fn router_with_budget(
+    provider: Arc<dyn Provider>,
+    universe: Vec<Issuer>,
+    origins: Vec<HeaderValue>,
+    upstream_budget: usize,
+    screen_access: ScreenAccess,
+    market_clock: fn() -> DateTime<Utc>,
+) -> Router {
     Router::new()
         .route("/api/quote", get(quote))
         .route("/api/market", get(market))
+        .route("/api/screen", get(screen))
         .route("/api/history", get(history))
         .route_layer(middleware::from_fn_with_state(
             Arc::new(ApiBudget {
@@ -661,7 +1248,11 @@ fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<Heade
             index: Symbol::parse("^JKSE").expect("valid composite index"),
             quote_slots: Arc::new(Semaphore::new(4)),
             history_slots: Arc::new(Semaphore::new(2)),
-            market: Arc::new(Mutex::new(None)),
+            market: Arc::new(Mutex::new(MarketCache::default())),
+            screen_snapshot: Arc::new(RwLock::new(None)),
+            upstream_budget,
+            screen_access,
+            market_clock,
         })
         .layer(middleware::from_fn_with_state(
             Arc::<[HeaderValue]>::from(origins),
@@ -726,12 +1317,12 @@ async fn main() -> anyhow::Result<()> {
     let log = tracing_subscriber::EnvFilter::builder()
         .with_default_directive(tracing::Level::INFO.into())
         .from_env()?;
-    // Provider debug events can include full URLs. Enable only HTTP API events.
+    // Keep API telemetry and the provider events intended for operational logs.
     tracing_subscriber::registry()
         .with(log)
         .with(
             tracing_subscriber::fmt::layer().with_filter(tracing_subscriber::filter::filter_fn(
-                |meta| meta.target() == "idx_api",
+                |meta| matches!(meta.target(), "idx_api" | "idx_provider_status"),
             )),
         )
         .init();
@@ -759,7 +1350,37 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(!universe.is_empty(), "IDX universe is empty");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(address = %listener.local_addr()?, "idx-api listening");
-    axum::serve(listener, router(context.provider, universe, origins))
+    let budget = match std::env::var("IDX_API_MARKET_REQUEST_BUDGET") {
+        Ok(raw) => {
+            let budget: usize = raw.parse()?;
+            anyhow::ensure!(budget > 0, "IDX_API_MARKET_REQUEST_BUDGET must be positive");
+            budget
+        }
+        Err(std::env::VarError::NotPresent) => default_upstream_budget(universe.len()),
+        Err(error) => return Err(error.into()),
+    };
+    let access = match std::env::var("IDX_API_SCREEN_PREVIEW_SHA256") {
+        Ok(value) => {
+            let digest = hex::decode(value)
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| {
+                    anyhow::anyhow!("IDX_API_SCREEN_PREVIEW_SHA256 must be a 64-digit hex digest")
+                })?;
+            ScreenAccess::Preview(digest)
+        }
+        Err(std::env::VarError::NotPresent) => ScreenAccess::Disabled,
+        Err(error) => return Err(error.into()),
+    };
+    let app = router_with_budget(
+        context.provider,
+        universe,
+        origins,
+        budget,
+        access,
+        Utc::now,
+    );
+    axum::serve(listener, app)
         .with_graceful_shutdown(shutdown())
         .await?;
     Ok(())
@@ -775,6 +1396,41 @@ mod tests {
         providers::Sourced,
     };
     use tower::ServiceExt;
+
+    const PREVIEW_TOKEN: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+
+    fn fixture_clock() -> DateTime<Utc> {
+        "2026-11-18T03:03:00Z".parse().unwrap()
+    }
+
+    fn test_preview_access() -> ScreenAccess {
+        ScreenAccess::Preview(Sha256::digest(PREVIEW_TOKEN.as_bytes()).into())
+    }
+
+    fn preview_headers() -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Bearer {PREVIEW_TOKEN}")).unwrap(),
+        );
+        headers
+    }
+
+    fn router(
+        provider: Arc<dyn Provider>,
+        universe: Vec<Issuer>,
+        origins: Vec<HeaderValue>,
+    ) -> Router {
+        let budget = default_upstream_budget(universe.len());
+        router_with_budget(
+            provider,
+            universe,
+            origins,
+            budget,
+            test_preview_access(),
+            fixture_clock,
+        )
+    }
 
     struct OfflineProvider;
     struct Fixture(std::sync::atomic::AtomicUsize, bool);
@@ -814,13 +1470,13 @@ mod tests {
                 .map(|s| {
                     serde_json::from_value(json!({
                         "symbol": s, "source": "fixture", "price": 123,
-                        "change_pct": 1, "market_time": "2026-11-18T10:00:00+07:00", "volume": self.1.then_some(100)
+                        "change_pct": 1, "currency": "IDR", "market_time": "2026-11-18T10:00:00+07:00", "volume": self.1.then_some(100)
                     }))
                     .unwrap()
                 })
                 .collect();
             let mut sourced = Sourced::fresh(rows, self.name());
-            sourced.fetched_at = "2026-11-18T04:00:00Z".parse().unwrap();
+            sourced.fetched_at = "2026-11-18T03:02:00Z".parse().unwrap();
             sourced.stale = true;
             sourced.warnings.push("fixture private details".into());
             Ok(sourced)
@@ -1239,6 +1895,125 @@ mod tests {
         assert!(parse_symbols("BBCA BBRI").is_err());
     }
 
+    #[test]
+    fn market_freshness_follows_active_sessions_breaks_and_weekends() {
+        let scenarios = [
+            // Friday first session, valid delayed opening and current trade.
+            (
+                "2026-12-18T09:10:00+07:00",
+                "2026-12-17T16:14:59+07:00",
+                Some(SnapshotStatus::Delayed),
+            ),
+            (
+                "2026-12-18T09:16:00+07:00",
+                "2026-12-17T16:14:59+07:00",
+                None,
+            ),
+            (
+                "2026-12-18T10:03:00+07:00",
+                "2026-12-18T10:00:00+07:00",
+                Some(SnapshotStatus::Trading),
+            ),
+            (
+                "2026-12-18T10:06:00+07:00",
+                "2026-12-18T10:00:00+07:00",
+                Some(SnapshotStatus::Delayed),
+            ),
+            (
+                "2026-12-18T10:16:00+07:00",
+                "2026-12-18T10:00:00+07:00",
+                None,
+            ),
+            // Friday break differs from Monday–Thursday; opening grace is only for the same day after lunch.
+            (
+                "2026-12-18T13:40:00+07:00",
+                "2026-12-18T11:29:59+07:00",
+                Some(SnapshotStatus::SessionBreak),
+            ),
+            (
+                "2026-12-18T14:10:00+07:00",
+                "2026-12-18T11:29:59+07:00",
+                Some(SnapshotStatus::Delayed),
+            ),
+            (
+                "2026-12-18T14:15:00+07:00",
+                "2026-12-18T11:29:59+07:00",
+                None,
+            ),
+            (
+                "2026-12-18T16:00:00+07:00",
+                "2026-12-18T15:50:00+07:00",
+                Some(SnapshotStatus::SessionBreak),
+            ),
+            (
+                "2026-12-20T10:00:00+07:00",
+                "2026-12-18T16:14:59+07:00",
+                Some(SnapshotStatus::LastSession),
+            ),
+            (
+                "2026-12-20T10:00:00+07:00",
+                "2026-12-18T14:00:00+07:00",
+                None,
+            ),
+            (
+                "2026-12-20T10:00:00+07:00",
+                "2026-12-17T16:14:59+07:00",
+                None,
+            ),
+            (
+                "2026-12-18T10:00:00+07:00",
+                "2026-12-18T10:05:00+07:00",
+                None,
+            ),
+        ];
+        for (wall, last, expected) in scenarios {
+            let wall = DateTime::parse_from_rfc3339(wall)
+                .unwrap()
+                .with_timezone(&Utc);
+            let last = DateTime::parse_from_rfc3339(last).ok();
+            assert_eq!(
+                snapshot_validity(last, wall).map(|validity| validity.status),
+                expected,
+                "wall {wall}, last {last:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_requires_auth_before_fetching_and_disables_public_screen() {
+        let provider = Arc::new(Fixture(0.into(), true));
+        let protected = router(provider.clone(), one_issuer(), vec![]);
+        let disabled = router_with_budget(
+            provider.clone(),
+            one_issuer(),
+            vec![],
+            20,
+            ScreenAccess::Disabled,
+            fixture_clock,
+        );
+        let correct = format!("Bearer {PREVIEW_TOKEN}");
+        for (app, auth) in [
+            (protected.clone(), None),
+            (protected, Some("Bearer wrong")),
+            (disabled, Some(correct.as_str())),
+        ] {
+            let mut request = Request::builder().uri("/api/screen");
+            if let Some(auth) = auth {
+                request = request.header(header::AUTHORIZATION, auth);
+            }
+            let response = app
+                .oneshot(request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            assert_eq!(
+                response.headers()[header::CACHE_CONTROL],
+                "private, no-store"
+            );
+        }
+        assert_eq!(provider.0.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+
     #[tokio::test]
     async fn market_preserves_timestamp_and_shares_refresh_with_concurrent_calls() {
         let provider = Arc::new(Fixture(0.into(), false));
@@ -1252,9 +2027,171 @@ mod tests {
         assert!(first["data"]["index"].is_null());
         assert!(first["data"].get("market_open").is_some());
         assert_eq!(first["data"]["as_of"], "2026-11-18T10:00:00+07:00");
-        assert_eq!(first["fetched_at"], "2026-11-18T04:00:00Z");
+        assert_eq!(first["fetched_at"], "2026-11-18T03:02:00Z");
         assert_eq!(second["cached"], true);
         assert_eq!(provider.0.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn failed_refresh_preserves_previous_snapshot() {
+        let state = AppState {
+            provider: Arc::new(OfflineProvider),
+            universe: one_issuer().into(),
+            index: Symbol::parse("^JKSE").unwrap(),
+            quote_slots: Arc::new(Semaphore::new(1)),
+            history_slots: Arc::new(Semaphore::new(1)),
+            market: Arc::new(Mutex::new(MarketCache::default())),
+            screen_snapshot: Arc::new(RwLock::new(None)),
+            upstream_budget: 20,
+            screen_access: test_preview_access(),
+            market_clock: fixture_clock,
+        };
+        let fixture = AppState {
+            provider: Arc::new(Fixture(0.into(), true)),
+            ..state.clone()
+        };
+        assert!(
+            market(State(fixture.clone()), axum::extract::RawQuery(None))
+                .await
+                .is_ok()
+        );
+        let original = state.screen_snapshot.read().await.clone().unwrap();
+        state.market.lock().await.entry = None;
+        assert!(
+            market(State(state.clone()), axum::extract::RawQuery(None))
+                .await
+                .unwrap()
+                .0
+                .stale
+        );
+        let fallback = state.screen_snapshot.read().await.clone().unwrap();
+        assert_eq!(original.id, fallback.id);
+        assert_eq!(original.envelope.fetched_at, fallback.envelope.fetched_at);
+        assert!(fallback.envelope.stale);
+        assert_eq!(
+            fallback.envelope.stale_reason,
+            Some(StaleReason::FetchFailed)
+        );
+        let refresh_guard = state.market.lock().await;
+        let response = tokio::time::timeout(
+            Duration::from_secs(1),
+            screen(
+                State(state.clone()),
+                preview_headers(),
+                Ok(Query(ScreenQuery {
+                    filter: String::new(),
+                    sort: None,
+                    ascending: false,
+                    limit: None,
+                    offset: 0,
+                    snapshot: Some(original.id.clone()),
+                })),
+            ),
+        )
+        .await
+        .expect("Screener must not wait on the Market lock")
+        .unwrap()
+        .0;
+        assert_eq!(response.data.snapshot, original.id);
+        assert!(response.stale);
+        drop(refresh_guard);
+        state.market.lock().await.entry = None;
+        let recovered_market = market(State(fixture), axum::extract::RawQuery(None))
+            .await
+            .unwrap();
+        assert_ne!(
+            recovered_market.0.stale_reason,
+            Some(StaleReason::FetchFailed)
+        );
+        let recovered = state.screen_snapshot.read().await;
+        assert_ne!(recovered.as_ref().unwrap().id, original.id);
+        let recovered_id = recovered.as_ref().unwrap().id.clone();
+        drop(recovered);
+        let expired = AppState {
+            market_clock: || "2026-11-19T03:20:00Z".parse().unwrap(),
+            ..state
+        };
+        let market_failure = market(State(expired.clone()), axum::extract::RawQuery(None))
+            .await
+            .err()
+            .expect("Market hard expiry");
+        assert_eq!(market_failure.0, StatusCode::SERVICE_UNAVAILABLE);
+        let page_failure = screen(
+            State(expired),
+            preview_headers(),
+            Ok(Query(ScreenQuery {
+                filter: String::new(),
+                sort: None,
+                ascending: false,
+                limit: None,
+                offset: 1,
+                snapshot: Some(recovered_id),
+            })),
+        )
+        .await
+        .err()
+        .expect("Pinned page hard expiry");
+        assert_eq!(page_failure.0, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn screen_shares_quotes_and_pins_pages() {
+        let provider = Arc::new(Fixture(0.into(), true));
+        let app = router(
+            provider.clone(),
+            universe::load(None).unwrap().into_iter().take(2).collect(),
+            vec![],
+        );
+        let ((_, market), (status, screen)) = tokio::join!(
+            request(app.clone(), "/api/market"),
+            request(
+                app.clone(),
+                "/api/screen?filter=price%3E100,chg%3E0&limit=1"
+            ),
+        );
+        assert_eq!(market["schema"], SCHEMA_MARKET);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(screen["schema"], "idx.screen-page.v1");
+        assert_eq!(screen["data"]["total_matches"], 2);
+        assert_eq!(screen["data"]["next_offset"], 1);
+        let snapshot = screen["data"]["snapshot"].as_str().unwrap();
+        let (status, second) = request(
+            app.clone(),
+            &format!("/api/screen?limit=1&offset=1&snapshot={snapshot}"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_ne!(
+            screen["data"]["rows"][0]["symbol"],
+            second["data"]["rows"][0]["symbol"]
+        );
+        assert_eq!(
+            request(app.clone(), "/api/screen?offset=1&snapshot=old")
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+        let (_, empty) = request(app.clone(), "/api/screen?filter=pe%3E0").await;
+        assert_eq!(empty["data"]["total_matches"], 0);
+        assert_eq!(empty["data"]["unavailable_fields"], json!(["pe"]));
+        assert_eq!(empty["data"]["field_coverage"]["price"], 2);
+        assert_eq!(empty["data"]["field_coverage"]["pe"], 0);
+        assert_eq!(screen["data"]["field_coverage"]["mcap"], 0);
+        assert!(screen["data"]["rows"][0]["market_cap"].is_null());
+        assert_eq!(screen["data"]["quote_times"].as_object().unwrap().len(), 1);
+        for q in [
+            "filter=roe%3E0",
+            "filter=price%3ENaN",
+            "limit=101",
+            "offset=1",
+        ] {
+            assert_eq!(
+                request(app.clone(), &format!("/api/screen?{q}")).await.0,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        assert_eq!(provider.0.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert_eq!(call("/api/screen").await.0, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     #[tokio::test]
@@ -1277,7 +2214,13 @@ mod tests {
 
     async fn request(app: Router, uri: &str) -> (StatusCode, Value) {
         let response = app
-            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::AUTHORIZATION, format!("Bearer {PREVIEW_TOKEN}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         let status = response.status();

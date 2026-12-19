@@ -2,7 +2,7 @@
 
 An Indonesian stock market analytics platform for exploring IHSG market breadth, quoted stocks, daily OHLCV history and technical indicators. Data is sourced from providers and can be delayed, partial or stale. The interface defaults to English and remembers the visitor’s ID / EN selection.
 
-[Open the platform](https://thomasfilemon.github.io/idx/) · [Market Overview](https://thomasfilemon.github.io/idx/market.html) · [Stock Explorer — BBCA](https://thomasfilemon.github.io/idx/stock.html?symbol=BBCA&range=3mo) · [REST API documentation](https://github.com/Thomasfilemon/idx/blob/development/docs/thomas-lab.md)
+[Open the platform](https://thomasfilemon.github.io/idx/) · [Market Overview](https://thomasfilemon.github.io/idx/market.html) · [Stock Explorer — BBCA](https://thomasfilemon.github.io/idx/stock.html?symbol=BBCA&range=3mo) · [REST API documentation](docs/thomas-lab.md)
 
 <p align="center">
   <img src="docs/screenshots/thomas-stock.webp" alt="Actual BBCA daily price and volume chart in Stock Explorer" width="850">
@@ -23,6 +23,19 @@ These captures show provider data returned on 27 November 2026. Open the demo fo
 GitHub Pages serves static HTML, shared CSS and native JavaScript modules. The browser calls an Axum REST service on Render. Existing Rust providers and caches supply market and price observations. The service validates symbols, normalizes WIB session dates, removes duplicate bars, checks OHLC relationships, and returns data with source and freshness metadata. Charts use a pinned, self-hosted TradingView Lightweight Charts module loaded when chart data is available.
 
 Indicators use the provider close on eligible, completed trading sessions. Maximum available daily source history is requested for warm-up. Results are calculated before cropping to the visual range. SMA20/50/200 and EMA20 require 20/50/200 and 20 observations respectively. Wilder RSI14 requires 15 closes and returns 100 on a flat series. MACD(12,26,9) starts at 35 observations for CLI/MCP compatibility. Verified missing sessions reset the window. The verified calendar covers 2026–2027; earlier daily indicators use provider-reported observations. Daily ranges set the initial viewport, with earlier observations available through cursor pagination. ALL uses provider-reported weekly closes and the same indicator math, with warm-up before pagination and a conservative provisional current week. Weekly historical completeness is provider-reported.
+
+Market Overview uses one on-demand snapshot with a three-minute refresh interval during regular
+trading and 15 minutes outside it. The API preserves source timestamps when serving a last-known
+snapshot and applies a hard age limit at every read. Active snapshots become delayed after five
+minutes and normally expire after 15 minutes. Outside trading, the verified exchange calendar
+determines whether the last completed session is still usable. See the [freshness and rollout
+contract](docs/thomas-lab.md#snapshot-freshness).
+
+The private Screener preview supports price and daily change. Public access is disabled.
+Supplementary valuation, yield and average-volume filters and sorting are disabled pending
+verification of definitions, freshness, coverage and usage permissions. The preview shares the
+Market Overview snapshot and returns IDR observations from its session with per-row quote
+timestamps and sources. [Preview API](docs/thomas-lab.md#stock-screener-preview-phase-42)
 
 ### Local setup and checks
 
@@ -47,7 +60,7 @@ Browser tests require Python Playwright and Chrome. They use controlled response
 
 Thomas IDX Lab extends the MIT-licensed [fzn0x/idx project](https://github.com/fzn0x/idx). The upstream project supplies the provider integrations, Rust CLI, MCP and analytical foundations. Fork contributions include the independent REST service and its public contracts, a bilingual multi-page interface, historical data quality handling, market mover fallback, chart integration, session-aware indicator series, deployment and browser regression tests. TradingView attribution and license files accompany the vendored chart. See [LICENSE](LICENSE).
 
-RC1 freezes feature development while the deployment branch and operational checks are reviewed. [Release notes, production cutover and rollback](https://github.com/Thomasfilemon/idx/blob/development/docs/assessments/rc1.md).
+Production GitHub Pages builds from `main`. The post-release dashboard baseline is [`a55e92c`](https://github.com/Thomasfilemon/idx/commit/a55e92cc016746b72714878e240fb0eb33528e57). Use `development` for integration work. See the [Pages deployment](https://github.com/Thomasfilemon/idx/actions/runs/46410333309), [API health check](https://idx-api-1bd1.onrender.com/healthz), [release notes and rollback](docs/assessments/rc1.md), and [frontend architecture](docs/assessments/frontend-architecture.md).
 
 <details>
 <summary>Upstream CLI and terminal reference, including the historical fork status recorded on 24 November 2026</summary>
@@ -73,7 +86,7 @@ RC1 freezes feature development while the deployment branch and operational chec
 
 ---
 
-> **Thomas IDX Lab branch status.** The default branch (`main`) is behind [`development`](https://github.com/Thomasfilemon/idx/tree/development), which contains the latest Thomas IDX Lab changes. The standalone Rust API and [Thomas IDX Lab dashboard](https://thomasfilemon.github.io/idx/) are maintained on `development`. The CLI, screenshots, and service links below describe the [upstream IDX project](https://github.com/fzn0x/idx).
+> **Upstream reference.** The CLI, screenshots, and service links below describe the [upstream IDX project](https://github.com/fzn0x/idx).
 
 ---
 

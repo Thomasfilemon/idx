@@ -53,13 +53,33 @@ def smoke(browser, name, width, screenshots):
     page.on("pageerror", lambda error: errors.append(str(error)))
     market_requests = 0
     quote_requests = 0
+    screen_public = False
     older_responses = []
 
     def serve(route):
         nonlocal market_requests, quote_requests
         url = route.request.url
         cors = {"Access-Control-Allow-Origin": SITE}
-        if url == f"{API}/api/market":
+        if url.startswith(f"{API}/api/screen?"):
+            if screen_public:
+                route.fulfill(status=404, headers=cors, json={"error": {"code": "screen_disabled"}})
+                return
+            params = parse_qs(urlsplit(url).query)
+            if params.get("offset") == ["25"]:
+                assert params.get("snapshot") == ["fixture-1"]
+                route.fulfill(status=409, headers=cors, json={"error": {"code": "snapshot_expired"}})
+            else:
+                matched = not params.get("filter")
+                route.fulfill(headers=cors, json={
+                    **OPTIONS, "schema": "idx.screen-page.v1", "stale": True,
+                    "data": {"snapshot": "fixture-1", "as_of": NOW, "universe": 955,
+                             "quoted": 911, "total_matches": 26 if matched else 0,
+                             "field_coverage": {"price": 911, "chg": 910, "mcap": 0, "pe": 0, "div": 0, "volume": 0},
+                             "unavailable_fields": [],
+                             "next_offset": 25 if matched else None,
+                             "rows": [BBCA] if matched else []},
+                })
+        elif url == f"{API}/api/market":
             market_requests += 1
             route.fulfill(json=MARKET, headers=cors)
         elif url.startswith(f"{API}/api/quote?"):
@@ -124,7 +144,7 @@ def smoke(browser, name, width, screenshots):
             route.fulfill(body=(PUBLIC / "dashboard" / module_name).read_text(encoding="utf-8"),
                           content_type="application/javascript; charset=utf-8")
         elif url.startswith(f"{SITE}/") and urlsplit(url).path in (
-            "/", "/dashboard.html", "/stock.html", "/market.html"
+            "/", "/dashboard.html", "/stock.html", "/market.html", "/screen.html"
         ):
             path = urlsplit(url).path.lstrip("/") or "index.html"
             route.fulfill(body=(PAGES / path).read_bytes(), content_type="text/html")
@@ -354,6 +374,22 @@ def smoke(browser, name, width, screenshots):
     page.locator("#add").click()
     expect(page.locator("#history-retry")).to_be_visible()
     expect(page.locator("#history-status")).to_contain_text("Histori TLKM belum dapat dimuat")
+    page.get_by_role("link", name="Penyaring saham", exact=True).click()
+    expect(page.locator("#screen-status")).to_contain_text("Snapshot lama")
+    expect(page.locator('#screen-form input[name="mcap"]')).to_be_disabled()
+    expect(page.locator("#screen-coverage")).to_contain_text("910/911")
+    expect(page.locator("#screen-results a")).to_have_attribute("href", "./stock.html?symbol=BBCA&range=3mo")
+    page.locator("#screen-next").click()
+    expect(page.locator("#screen-status")).to_contain_text("Snapshot sudah berubah")
+    page.locator('#screen-form [name="price"]').fill("100")
+    page.get_by_role("button", name="Terapkan filter").click()
+    expect(page.locator("#screen-status")).to_contain_text("0 hasil")
+    screen_public = True
+    page.reload()
+    expect(page.locator("#screen-status")).to_contain_text("pratinjau terbatas")
+    expect(page.locator('#screen-form input[name="price"]')).to_be_disabled()
+    expect(page.locator('#screen-form option[value="mcap"]')).to_be_disabled()
+    assert page.locator("body").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
     assert not errors, errors
     page.close()
     print(f"{name}: layout, keyboard interaction and recovery passed", flush=True)

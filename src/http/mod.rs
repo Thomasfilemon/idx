@@ -302,6 +302,86 @@ impl Fetched {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum RequestGroup {
+    Cookie,
+    Crumb,
+    RichQuote,
+    ChartQuote,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct RefreshRequests {
+    pub total: usize,
+    pub cookie: usize,
+    pub crumb: usize,
+    pub rich_quote: usize,
+    pub chart_quote: usize,
+    pub cache_hits: usize,
+    pub budget_exhausted: bool,
+}
+
+tokio::task_local! {
+    static REFRESH: (usize, bool, std::cell::RefCell<RefreshRequests>);
+    static REQUEST_GROUP: RequestGroup;
+}
+
+pub async fn track_refresh<T>(
+    budget: usize,
+    quote_fallback: bool,
+    operation: impl std::future::Future<Output = T>,
+) -> (T, RefreshRequests) {
+    REFRESH
+        .scope((budget, quote_fallback, Default::default()), async {
+            let result = operation.await;
+            (result, REFRESH.with(|(_, _, stats)| stats.borrow().clone()))
+        })
+        .await
+}
+
+pub(crate) async fn in_request_group<T>(
+    group: RequestGroup,
+    operation: impl std::future::Future<Output = T>,
+) -> T {
+    REQUEST_GROUP.scope(group, operation).await
+}
+
+pub(crate) fn is_market_refresh() -> bool {
+    REFRESH.try_with(|_| ()).is_ok()
+}
+
+pub(crate) fn quote_fallback_allowed() -> bool {
+    REFRESH.try_with(|(_, allowed, _)| *allowed).unwrap_or(true)
+}
+
+fn record_cache_hit() {
+    let _ = REFRESH.try_with(|(_, _, stats)| stats.borrow_mut().cache_hits += 1);
+}
+
+fn record_provider_request() -> Result<()> {
+    REFRESH
+        .try_with(|(budget, _, stats)| {
+            let mut stats = stats.borrow_mut();
+            if stats.total >= *budget {
+                stats.budget_exhausted = true;
+                return Err(IdxError::provider(
+                    "upstream",
+                    "market refresh request budget exhausted",
+                ));
+            }
+            stats.total += 1;
+            match REQUEST_GROUP.try_with(|group| *group) {
+                Ok(RequestGroup::Cookie) => stats.cookie += 1,
+                Ok(RequestGroup::Crumb) => stats.crumb += 1,
+                Ok(RequestGroup::RichQuote) => stats.rich_quote += 1,
+                Ok(RequestGroup::ChartQuote) => stats.chart_quote += 1,
+                Err(_) => {}
+            }
+            Ok(())
+        })
+        .unwrap_or(Ok(()))
+}
+
 pub struct Fetcher {
     backend: Arc<dyn Backend>,
     cache: Cache,
@@ -329,6 +409,21 @@ impl Fetcher {
         self.mode == CacheMode::Offline
     }
 
+    pub(crate) fn cached_response(
+        &self,
+        key: &str,
+        ttl: Duration,
+        stale_reason: Option<StaleReason>,
+    ) -> Option<Fetched> {
+        if self.mode == CacheMode::Bypass {
+            return None;
+        }
+        let hit = self.cache.get(key, ttl)?;
+        let reason = if hit.fresh { None } else { Some(stale_reason?) };
+        record_cache_hit();
+        Some(from_hit(&hit, reason))
+    }
+
     /// Uncached request. Errors immediately in offline mode.
     pub async fn get_uncached(
         &self,
@@ -339,6 +434,7 @@ impl Fetcher {
             return Err(IdxError::OfflineMiss(format!("{url} is not cached")));
         }
         let _wait = crate::progress::request(url);
+        record_provider_request()?;
         self.backend.get(url, headers).await
     }
 
@@ -353,6 +449,7 @@ impl Fetcher {
             return Err(IdxError::OfflineMiss(format!("{url} needs the network")));
         }
         let _wait = crate::progress::request(url);
+        record_provider_request()?;
         self.backend.post(url, headers, body).await
     }
 
@@ -446,6 +543,7 @@ impl Fetcher {
         if let Some(h) = &hit {
             if h.fresh {
                 tracing::debug!(key, age_secs = h.age.as_secs(), "cache hit");
+                record_cache_hit();
                 return Ok(from_hit(h, None));
             }
         }
@@ -487,12 +585,15 @@ impl Fetcher {
             }
         }
 
-        let live = {
-            let _wait = crate::progress::request(url);
-            match body {
-                Some(b) => self.backend.post(url, headers, b).await,
-                None => self.backend.get(url, headers).await,
+        let live = match record_provider_request() {
+            Ok(()) => {
+                let _wait = crate::progress::request(url);
+                match body {
+                    Some(b) => self.backend.post(url, headers, b).await,
+                    None => self.backend.get(url, headers).await,
+                }
             }
+            Err(error) => Err(error),
         };
         // A refusal is no answer: it takes the failure path below.
         let live = match (live, refused) {

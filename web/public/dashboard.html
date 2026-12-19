@@ -19,6 +19,7 @@
         <a href="./" data-route="landing" data-en="Home">Beranda</a>
         <a href="./market.html" data-route="market" data-en="Market">Pasar</a>
         <a href="./stock.html" data-route="stock" data-en="Stock Explorer">Eksplorasi saham</a>
+        <a href="./screen.html" data-route="screen" data-en="Screener">Penyaring saham</a>
       </nav>
       <select id="dashboard-language" class="language-select" aria-label="Bahasa" data-en-aria-label="Language">
         <option value="id" label="ID" aria-label="Bahasa Indonesia" lang="id">ID</option><option value="en" label="EN" aria-label="English" lang="en">EN</option>
@@ -26,6 +27,52 @@
       <a class="github-link" href="https://github.com/Thomasfilemon/idx" target="_blank" rel="noopener noreferrer">GitHub <span aria-hidden="true">↗</span></a>
     </header>
     <main>
+<!-- pages screen -->
+      <section class="dashboard-section" id="screen">
+        <h1 data-en="Stock Screener">Penyaring Saham</h1>
+        <p data-en="Filter IDX stocks using the latest available quote snapshot.">Saring saham IDX memakai snapshot quote terbaru yang tersedia.</p>
+        <form id="screen-form" class="screen-controls">
+          <label><span data-en="Minimum price (IDR)">Harga minimum (IDR)</span><input name="price" type="number" min="0" step="any"></label>
+          <label><span data-en="Minimum change (%)">Perubahan minimum (%)</span><input name="chg" type="number" step="any"></label>
+          <label><span data-en="Minimum market cap (IDR)">Kapitalisasi minimum (IDR)</span><input name="mcap" disabled aria-describedby="screen-scope" type="number" min="0" step="any"></label>
+          <label><span data-en="Minimum average volume (3 months)">Volume rata-rata minimum (3 bulan)</span><input name="volume" disabled aria-describedby="screen-scope" type="number" min="0" step="1"></label>
+          <label><span data-en="Maximum positive trailing P/E">P/E trailing positif maksimum</span><input name="pe" disabled aria-describedby="screen-scope" type="number" min="0" step="any"></label>
+          <label><span data-en="Minimum dividend yield (%)">Dividend yield minimum (%)</span><input name="div" disabled aria-describedby="screen-scope" type="number" min="0" step="any"></label>
+          <label><span data-en="Sort by">Urutkan menurut</span><select name="sort">
+            <option value="mcap" disabled data-en="Market cap">Kapitalisasi pasar</option>
+            <option value="price" selected data-en="Price">Harga</option>
+            <option value="chg" data-en="Change">Perubahan</option>
+            <option value="volume" disabled data-en="Average volume">Volume rata-rata</option>
+            <option value="pe" disabled>P/E</option><option value="div" disabled>Dividend yield</option>
+          </select></label>
+          <label><span data-en="Direction">Arah</span><select name="direction">
+            <option value="desc" data-en="Descending">Menurun</option>
+            <option value="asc" data-en="Ascending">Menaik</option>
+          </select></label>
+          <button class="btn btn-primary" type="submit" data-en="Apply filters">Terapkan filter</button>
+        </form>
+        <p id="screen-scope" data-en="The limited preview supports price and daily change. Financial filters and sorting remain disabled while their data is unverified.">Pratinjau terbatas mendukung harga dan perubahan harian. Filter dan pengurutan finansial dinonaktifkan selama datanya belum terverifikasi.</p>
+        <p id="screen-status" role="status"></p>
+        <p id="screen-coverage"></p>
+        <div class="screen-table-wrap" tabindex="0" role="region" aria-label="Hasil penyaringan" data-en-aria-label="Screen results">
+          <table class="screen-table">
+            <thead><tr>
+              <th scope="col" data-en="Stock">Saham</th><th scope="col" data-en="Price">Harga</th>
+              <th scope="col" data-en="Change (%)">Perubahan (%)</th>
+              <th scope="col" data-en="Market cap">Kapitalisasi pasar</th>
+              <th scope="col" data-en="Avg. volume (3 mo)">Volume rata-rata (3 bln)</th>
+              <th scope="col">P/E</th><th scope="col">Dividend yield (%)</th>
+            </tr></thead>
+            <tbody id="screen-results"></tbody>
+          </table>
+        </div>
+        <div class="screen-pagination">
+          <button id="screen-prev" type="button" disabled data-en="Previous">Sebelumnya</button>
+          <button id="screen-next" type="button" disabled data-en="Next">Berikutnya</button>
+        </div>
+      </section>
+<!-- end pages -->
+
 <!-- pages landing dashboard -->
       <section id="home" class="landing-hero">
         <div class="hero-copy">

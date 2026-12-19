@@ -7,6 +7,7 @@ ROUTES = {
     "landing": ("index.html", "Beranda", "Home"),
     "market": ("market.html", "Ringkasan pasar", "Market Overview"),
     "stock": ("stock.html", "Eksplorasi saham", "Stock Explorer"),
+    "screen": ("screen.html", "Penyaring Saham", "Stock Screener"),
     "dashboard": ("dashboard.html", "", ""),
 }
 
@@ -29,7 +30,7 @@ def pages(destination):
         html = html.replace(f'data-route="{page}"', f'data-route="{page}" aria-current="page"')
         if page == "landing":
             html = html.replace('href="#dashboard"', 'href="./market.html"')
-        if page in ("market", "stock"):
+        if page in ("market", "stock", "screen"):
             html = html.replace('<h2 data-en="Explore the market.">Jelajahi pasar.</h2>',
                                 f'<h1 data-en="{english}">{title}</h1>')
             html = html.replace("Indonesian Market Data</title>", english + "</title>").replace(

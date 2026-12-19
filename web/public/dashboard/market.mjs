@@ -1,9 +1,10 @@
-import { createPanelState, loadPanel } from "./api.mjs";
+import { createPanelState, loadPanel, watchSnapshotFreshness } from "./api.mjs";
 
 export function createMarketPanel({ document, api, formatting, tr, metaState, onStatusChange }) {
   const $ = id => document.getElementById(id);
   const { number, money, signed, cls, date, quoteChange } = formatting;
   let market = null;
+  let stopFreshnessWatch = () => {};
   const marketPanel = createPanelState();
   function renderInsights() {
     const counts = [market?.advancing, market?.declining, market?.unchanged];
@@ -58,6 +59,12 @@ export function createMarketPanel({ document, api, formatting, tr, metaState, on
     }
   }
   function render() {
+    if (marketPanel.error?.code === "market_snapshot_expired" ||
+        (market?.valid_until && Date.parse(market.valid_until) <= Date.now())) {
+      market = null;
+      marketPanel.meta = null;
+      marketPanel.error ||= { code: "market_snapshot_expired" };
+    }
     for (const id of ["ihsg", "ihsg-change", "advancing", "declining", "unchanged", "quoted", "gainers-list", "losers-list", "most_active-list"]) {
       $(id).setAttribute("data-loading", String(marketPanel.loading && !marketPanel.meta));
     }
@@ -70,7 +77,11 @@ export function createMarketPanel({ document, api, formatting, tr, metaState, on
     $("updated").textContent = tr("Waktu data pasar · ", "Market data time · ") + date(market?.as_of);
     $("market-source").textContent = "Provider · " + (marketPanel.meta?.provider || "—");
     $("mode").textContent = marketPanel.loading ? tr("Memuat data pasar…", "Loading market data…") : marketPanel.error ? (marketPanel.meta ? tr("Snapshot sebelumnya", "Previous snapshot") : tr("Data pasar tidak tersedia", "Market data unavailable"))
-      : marketPanel.meta?.stale || market?.behind_session ? tr("Data pasar tertunda", "Market data delayed") : tr("Snapshot pasar", "Market snapshot");
+      : marketPanel.meta?.stale || market?.behind_session || Date.parse(market?.fresh_until) <= Date.now()
+        ? tr("Data pasar tertunda", "Market data delayed")
+        : market?.snapshot_status === "last_session" ? tr("Data sesi terakhir", "Last session data")
+          : market?.snapshot_status === "session_break" ? tr("Data sebelum jeda sesi", "Data before the session break")
+            : tr("Snapshot pasar", "Market snapshot");
     $("retry-market").hidden = !marketPanel.error;
     $("market-notice").textContent = metaState(marketPanel);
   }
@@ -81,7 +92,11 @@ export function createMarketPanel({ document, api, formatting, tr, metaState, on
   function loadMarket() {
     return loadPanel(api, marketPanel, "/api/market", "idx.market.v1",
       x => x && Array.isArray(x.gainers) && Array.isArray(x.losers),
-      data => { market = data; }, refresh);
+      data => {
+        market = data;
+        stopFreshnessWatch();
+        stopFreshnessWatch = watchSnapshotFreshness(data, refresh);
+      }, refresh);
   }
   return { render, load: loadMarket, isLoading: () => marketPanel.loading };
 }

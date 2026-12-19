@@ -373,6 +373,10 @@ pub fn parse_v7_quotes(body: &str) -> Result<Vec<Quote>> {
         q.eps_ttm = j.f64("epsTrailingTwelveMonths");
         q.price_to_book = j.f64("priceToBook");
         q.dividend_yield_pct = j.f64("dividendYield");
+        q.trailing_dividend_yield_pct = j
+            .f64("trailingAnnualDividendYield")
+            .map(|fraction| fraction * 100.0)
+            .filter(|percent| percent.is_finite() && *percent >= 0.0);
         q.week52_high = j.f64("fiftyTwoWeekHigh");
         q.week52_low = j.f64("fiftyTwoWeekLow");
         q.sma50 = j.f64("fiftyDayAverage");
@@ -715,6 +719,7 @@ mod tests {
         assert!((q.pe_trailing.unwrap() - 10.963983).abs() < 1e-6);
         assert_eq!(q.eps_ttm, Some(472.0));
         assert_eq!(q.dividend_yield_pct, Some(6.27));
+        assert!((q.trailing_dividend_yield_pct.unwrap() - 4.625_514_5).abs() < 1e-9);
         assert_eq!(q.sma50, Some(6318.0));
         assert_eq!(q.shares_outstanding, Some(122_841_751_300));
         assert_eq!(q.market_state.as_deref(), Some("CLOSED"));
