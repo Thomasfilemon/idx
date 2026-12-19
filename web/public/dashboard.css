@@ -221,3 +221,11 @@
   [data-page="stock"] .dashboard-list { padding: 16px; }
   [data-page="stock"] #stocks .stock { padding: 10px; }
 }
+
+.fundamentals-panel { margin-top: 24px; padding-top: 20px; border-top: 1px solid #344454; }
+.fundamentals-panel .section-head { margin-bottom: 8px; }
+.fundamentals-panel .notice { min-height: 0; margin: 0 0 8px; }
+.fundamentals-panel .notice:empty { display: none; }
+.fundamentals-panel .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.fundamentals-panel .detail-grid > div { background: #192231; }
+.fundamentals-panel a { text-decoration: underline; text-underline-offset: 2px; color: #c8efb2; }

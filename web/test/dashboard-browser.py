@@ -54,6 +54,7 @@ def smoke(browser, name, width, screenshots):
     market_requests = 0
     quote_requests = 0
     older_responses = []
+    fundamentals_responses = []
 
     def serve(route):
         nonlocal market_requests, quote_requests
@@ -68,6 +69,26 @@ def smoke(browser, name, width, screenshots):
                 route.fulfill(status=503, json={"error": {"code": "unavailable"}}, headers=cors)
             else:
                 route.fulfill(json=QUOTES, headers=cors)
+        elif url.startswith(f"{API}/api/fundamentals?"):
+            symbol = parse_qs(urlsplit(url).query)["symbol"][0]
+            snapshot = None
+            if symbol == "BBRI":
+                snapshot = {
+                    "kind": "historical_pilot", "period": "annual",
+                    "period_end": "2025-12-31", "market_as_of": "2025-12-30",
+                    "verified_on": "2026-12-19",
+                    "metrics": {
+                        "eps_basic_idr_per_share": 398, "pe_fiscal_close_multiple": 9.20,
+                        "price_to_book_multiple": None, "market_cap_idr": 554_710_000_000_000,
+                    },
+                    "sources": {"statements": "https://example.test/filing"},
+                }
+            payload = {"schema": "idx.fundamentals.snapshot.v1", "stale": False,
+                       "data": {"symbol": symbol, "snapshot": snapshot}}
+            if symbol == "BBRI" and not fundamentals_responses:
+                fundamentals_responses.append((route, cors, payload))
+            else:
+                route.fulfill(headers=cors, json=payload)
         elif url.startswith(f"{API}/api/history?"):
             params = parse_qs(urlsplit(url).query)
             range_code = params["range"][0]
@@ -245,6 +266,18 @@ def smoke(browser, name, width, screenshots):
     })""")
 
     expect(page.locator("#financial-chart canvas").first).to_be_visible()
+    expect(page.locator("#fundamentals-status")).to_contain_text("Memuat fundamental")
+    route, cors, response = fundamentals_responses[0]
+    route.fulfill(headers=cors, json=response)
+    expect(page.locator("#fundamentals-eps")).to_have_text("Rp398")
+    expect(page.locator("#fundamentals-pb")).to_have_text("—")
+    expect(page.locator("#fundamentals-period")).to_contain_text("31 Des 2025")
+    expect(page.locator("#fundamentals-sources a")).to_have_attribute("href", "https://example.test/filing")
+    assert page.locator("#fundamentals").evaluate("(el) => el.scrollWidth <= el.clientWidth")
+    page.get_by_role("combobox", name="Bahasa").select_option("en")
+    expect(page.locator("#fundamentals-heading")).to_have_text("Fundamental analysis")
+    expect(page.locator("#fundamentals-cap")).to_have_text("Rp554.71 tn")
+    page.get_by_role("combobox", name="Language").select_option("id")
     expect(page.locator("#history-rows tr")).to_have_count(0)
     assert page.locator("#issuer-search").bounding_box()["y"] < page.locator("#history-panel").bounding_box()["y"]
     if mobile:
@@ -349,6 +382,8 @@ def smoke(browser, name, width, screenshots):
     page.locator("#symbol").fill("BBCA")
     page.locator("#add").click()
     expect(page.locator("#history-status")).to_contain_text("Belum ada data historis BBCA")
+    expect(page.locator("#fundamentals-status")).to_contain_text("Belum ada snapshot fundamental")
+    expect(page.locator("#fundamentals-data")).to_be_hidden()
     expect(page.locator("#financial-chart")).to_be_hidden()
     page.locator("#symbol").fill("TLKM")
     page.locator("#add").click()
