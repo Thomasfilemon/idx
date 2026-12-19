@@ -87,7 +87,7 @@ impl Backend for ReqwestBackend {
         for (k, v) in headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        tracing::debug!(url, "GET");
+        tracing::debug!(url = redact_urls(url), "GET");
         let resp = req.send().await?;
         read_response(url, resp).await
     }
@@ -107,7 +107,7 @@ impl Backend for ReqwestBackend {
         for (k, v) in headers {
             req = req.header(k.as_str(), v.as_str());
         }
-        tracing::debug!(url, "POST");
+        tracing::debug!(url = redact_urls(url), "POST");
         let resp = req.send().await?;
         read_response(url, resp).await
     }
@@ -126,7 +126,12 @@ async fn read_response(url: &str, resp: reqwest::Response) -> Result<RawResponse
         })
         .collect();
     let body = resp.text().await?;
-    tracing::debug!(url, status, bytes = body.len(), "response");
+    tracing::debug!(
+        url = redact_urls(url),
+        status,
+        bytes = body.len(),
+        "response"
+    );
     Ok(RawResponse {
         status,
         body,
@@ -561,8 +566,7 @@ fn from_hit(h: &crate::cache::Hit, reason: Option<StaleReason>) -> Fetched {
 /// Cuts the query string and fragment from every `http://` or `https://` URL
 /// inside `text`, so error messages, warnings and logs never carry a session
 /// token (Yahoo's `crumb`) or a key (MSN's `apikey`). A URL ends at
-/// whitespace, a quote, `)`, `<`, `>` or the end of the text. Only `-vv`
-/// debug logging still shows full request URLs.
+/// whitespace, a quote, `)`, `<`, `>` or the end of the text.
 pub fn redact_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
