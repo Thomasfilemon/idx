@@ -42,8 +42,8 @@ def pages(destination):
             chart = chart.replace('<summary data-en="Historical chart">Grafik historis</summary>',
                                   '<h2 id="chart-heading"><span id="chart-symbol"></span> · <span data-en="Historical chart">Grafik historis</span></h2>')
             chart = chart.replace('</select>\n                <p id="history-status"', '<option value="all" data-en="ALL (weekly)">SEMUA (mingguan)</option></select>\n                <p id="history-status"')
-            chart = chart.replace('aria-describedby="history-observation"',
-                                  'aria-describedby="history-observation indicator-readout"')
+            chart = chart.replace('aria-describedby="history-observation-text"',
+                                  'aria-describedby="indicator-readout"')
             panel = '<section id="history-panel" class="history-panel" aria-labelledby="chart-heading">' + chart + '</section>'
             html = before + after
             search_start = html.index('<form id="issuer-search"')

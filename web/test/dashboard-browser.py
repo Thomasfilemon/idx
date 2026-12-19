@@ -3,6 +3,7 @@
 import argparse
 import subprocess
 import tempfile
+from datetime import date, timedelta
 from urllib.parse import urlsplit, parse_qs
 import sys
 from pathlib import Path
@@ -131,12 +132,17 @@ def smoke(browser, name, width, screenshots):
                 calculation["next_before"] = "2026-11-19"
             study = {"indicators": {"observations": 215, "sma20": 3610, "rsi14": 60,
                                    "macd": {"line": 5, "signal": 2, "histogram": 3}}}
+            points = [
+                {**ohl, **study, "date": "2026-11-19", "close": 3700, "volume": None, "adjusted_close": 3650},
+                {**ohl, "date": "2026-11-20", "close": 3750, "volume": 1200, "provisional": not ohl},
+            ]
+            if range_code == "3mo":
+                points.extend({**ohl, "date": str(date(2026, 11, 23) + timedelta(days=i)),
+                               "close": 3751 + i, "volume": 2000 + i}
+                              for i in (0, 1, 2, 3, 4, 7, 8))
             route.fulfill(headers=cors, json={
                 "schema": "idx.daily-history.v1", **OPTIONS, "stale": "indicators" in params,
-                "data": {**calculation, "symbol": "BBRI", "range": range_code, "currency": "IDR", "points": [
-                    {**ohl, **study, "date": "2026-11-19", "close": 3700, "volume": None, "adjusted_close": 3650},
-                    {**ohl, "date": "2026-11-20", "close": 3750, "volume": 1200, "provisional": True},
-                ]},
+                "data": {**calculation, "symbol": "BBRI", "range": range_code, "currency": "IDR", "points": points},
             })
         elif url.startswith(f"{SITE}/issuer-catalog.json?"):
             route.fulfill(body=CATALOG, content_type="application/json")
@@ -210,7 +216,7 @@ def smoke(browser, name, width, screenshots):
     ) == (2 if mobile else 4)
     assert page.locator(".movers-grid").evaluate(
         "(el) => getComputedStyle(el).gridTemplateColumns.split(' ').length"
-    ) == (1 if mobile else 3)
+    ) == (1 if mobile else 2 if width <= 900 else 3)
     assert page.locator("#refresh").evaluate("(el) => el.getBoundingClientRect().height") >= 44
     page.get_by_text("Grafik historis", exact=True).click()
     expect(page.get_by_text("Volume tertinggi · 1.200 saham")).to_be_visible()
@@ -280,7 +286,7 @@ def smoke(browser, name, width, screenshots):
     page.get_by_role("combobox", name="Language").select_option("id")
     expect(page.locator("#history-rows tr")).to_have_count(0)
     assert page.locator("#issuer-search").bounding_box()["y"] < page.locator("#history-panel").bounding_box()["y"]
-    if mobile:
+    if width <= 900:
         assert page.locator(".dashboard-list").bounding_box()["y"] >= page.locator("#history-panel").bounding_box()["y"]
     else:
         assert page.locator(".dashboard-list").bounding_box()["x"] > page.locator("#history-panel").bounding_box()["x"]
@@ -308,7 +314,54 @@ def smoke(browser, name, width, screenshots):
     expect(controls.get_by_label("SMA20", exact=True)).to_be_checked()
     assert controls.evaluate("(el) => el.scrollWidth <= el.clientWidth")
     assert controls.locator("label").evaluate_all("(els) => els.every(el => el.getBoundingClientRect().height >= 44)")
+    expect(page.locator("#history-first-date")).to_have_text("2026-11-19")
+    expect(page.locator("#history-last-date")).to_have_text("2026-12-01")
+    assert page.locator(".history-slider-dates").evaluate("""el => {
+        const rect = el.getBoundingClientRect();
+        return el.firstElementChild.getBoundingClientRect().left === rect.left
+            && el.lastElementChild.getBoundingClientRect().right === rect.right;
+    }""")
+    page.locator("#history-point").press("Home")
+    for key, value in {"close": "Rp3.700", "open": "Rp3.700", "high": "Rp3.800",
+                       "low": "Rp3.650", "volume": "—"}.items():
+        expect(page.locator(f"#history-observation-{key}")).to_have_text(value)
+    expect(page.locator("#indicator-readout")).to_contain_text("SMA20 3.610")
+    page.locator("#history-records-summary").press("Enter")
+    count = page.locator("#history-record-count")
+    expect(count).to_have_text("7 data ditampilkan")
+    rows = page.locator("#history-rows tr")
+    expect(rows).to_have_count(7)
+    expect(rows.first.get_by_role("img", name="Naik dari penutupan sebelumnya")).to_be_visible()
+    page.locator("#history-sort-close").press("Enter")
+    expect(page.locator("#history-sort-close-heading")).to_have_attribute("aria-sort", "descending")
+    page.locator("#history-sort-close").press("Enter")
+    expect(rows.first.locator("td").first).to_have_text("2026-11-19")
+    expect(rows.first.locator(".history-movement")).to_have_count(0)
+    expect(rows.nth(1).get_by_role("img", name="Naik dari penutupan sebelumnya")).to_be_visible()
+    page.locator("#history-sort-adjusted_close").press("Enter")
+    expect(rows.first.locator("td").first).to_have_text("2026-11-19")
+    page.locator("#history-sort-volume").press("Enter")
+    expect(rows.first.locator("td").first).to_have_text("2026-12-01")
+    page.locator("#history-sort-volume").press("Enter")
+    expect(rows.first.locator("td").first).to_have_text("2026-11-20")
+    page.locator("#history-sort-volume").press("Enter")
+    expect(page.locator("#history-date-heading")).to_have_attribute("aria-sort", "descending")
+    more = page.locator("#history-records-more")
+    expect(more).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+    assert page.locator("#history-panel").evaluate("(el) => el.scrollWidth <= el.clientWidth")
+    assert page.locator(".history-meta .history-card, .history-observation-values dd").evaluate_all(
+        "(els) => els.every(el => el.scrollWidth <= el.clientWidth)"
+    )
     page.locator(".dashboard-shell").screenshot(path=screenshots / f"stock-explorer-{name}.png")
+    page.get_by_role("combobox", name="Bahasa").select_option("en")
+    expect(count).to_have_text("7 records shown")
+    expect(more).to_have_text("☷Show more historical records")
+    expect(page.locator("#history-observation-close")).to_have_text("Rp3,700")
+    more.press("Enter")
+    expect(rows).to_have_count(9)
+    expect(more).to_be_hidden()
+    page.get_by_role("combobox", name="Language").select_option("id")
     baseline = page.locator("#financial-chart canvas").count()
     controls.get_by_label("RSI14").check()
     controls.get_by_label("MACD").check()
@@ -346,11 +399,14 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#history-page-error")).to_be_visible()
     expect(loading).to_be_hidden()
     assert original_canvas.evaluate("(el) => el.isConnected")
-    page.locator("#financial-chart").press("ArrowLeft")
+    expect(page.locator("#history-records-error")).to_be_visible()
+    more.press("Enter")
     expect(loading).to_be_visible()
+    expect(more).to_have_attribute("aria-disabled", "true")
     route, cors, response = older_responses.pop(0)
     route.fulfill(headers=cors, json=response)
     expect(page.locator("#history-page-error")).to_be_hidden()
+    expect(page.locator("#history-records-error")).to_be_hidden()
     expect(page.locator("#history-dates")).to_contain_text("2026-10-01")
     expect(loading).to_be_hidden()
     assert original_canvas.evaluate("(el) => el.isConnected")
@@ -374,6 +430,8 @@ def smoke(browser, name, width, screenshots):
     route, cors, response = older_responses.pop(0)
     route.fulfill(headers=cors, json=response)
     expect(page.locator("#history-dates")).to_contain_text("2016-11-21")
+    expect(count).to_have_text("4 data ditampilkan")
+    expect(more).to_be_hidden()
     expect(loading).to_be_hidden()
     assert original_canvas.evaluate("(el) => el.isConnected")
     assert not older_responses
@@ -407,6 +465,7 @@ if __name__ == "__main__":
         browser = playwright.chromium.launch(executable_path=args.chrome)
         smoke(browser, "mobile-compact", 320, args.screenshots)
         smoke(browser, "mobile", 390, args.screenshots)
+        smoke(browser, "tablet", 768, args.screenshots)
         smoke(browser, "desktop-narrow", 980, args.screenshots)
         smoke(browser, "desktop", 1440, args.screenshots)
         browser.close()
