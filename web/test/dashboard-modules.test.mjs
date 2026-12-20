@@ -148,3 +148,75 @@ test("fundamentals cancel and ignore an earlier ticker response, keeping nulls a
   assert.equal(nodes.get("fundamentals-retry").hidden, false);
   assert.match(nodes.get("fundamentals-status").textContent, /Could not load/);
 });
+
+import { createLiveFundamentalsPanel } from "../public/dashboard/fundamentals-live.mjs";
+
+test("private report is explicit, pilot-only and clears late ticker responses", async () => {
+  const nodes = new Map();
+  const document = { getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, {
+      setAttribute() {}, addEventListener(_, callback) { this.click = callback; },
+    });
+    return nodes.get(id);
+  } };
+  const get = name => document.getElementById("live-fundamentals-" + name);
+  const requests = [];
+  const api = { get: (path, signal) => new Promise((resolve, reject) =>
+    requests.push({ path, signal, resolve, reject })) };
+  let symbol = "BBCA";
+  const formatting = createFormatting();
+  formatting.setLocale("en-GB");
+  const panel = createLiveFundamentalsPanel({ document, api, formatting,
+    tr: (_, en) => en, selectedSymbol: () => symbol });
+  const response = (symbol, extra = {}) => ({
+    schema: "idx.fundamentals.v1", provider: "fixture", fetched_at: "2026-12-20T01:00:00Z",
+    cached: true, stale: true, data: { symbol, currency: "IDR",
+      valuation: { market_cap: 1200000000000, pe_trailing: 15, price_to_book: 2.5 },
+      per_share: { eps_ttm: 0 }, profitability: { roe_pct: 12.5, roa_pct: 3 },
+      dividend: { yield_pct: 2 }, health: { debt_to_equity: 0.6 },
+      sources: ["fixture:summary"], ...extra }
+  });
+  panel.update();
+  assert.equal(requests.length, 0);
+  const earlier = get("load").click();
+  assert.equal(requests[0].path, "/api/fundamentals/live?symbol=BBCA");
+  symbol = "BBRI";
+  panel.update();
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(get("data").hidden, true);
+  const latest = get("load").click();
+  requests[1].resolve(response("BBRI"));
+  await latest;
+  assert.equal(get("cap").textContent, "1.2 tn IDR");
+  assert.equal(get("eps").textContent, "0");
+  assert.equal(get("pb").textContent, "2.5×");
+  assert.equal(get("roe").textContent, "12.5%");
+  assert.equal(get("de").textContent, "0.6×");
+  assert.match(get("currencies").textContent, /Financial statement currency: Not reported/);
+  assert.match(get("period").textContent, /Not reported/);
+  assert.match(get("comparability").textContent, /unverified/);
+  assert.match(get("status").textContent, /stale/);
+  assert.match(get("source").textContent, /fixture:summary/);
+  assert.match(get("fetched").textContent, /08:00 WIB/);
+  requests[0].resolve(response("BBCA"));
+  await earlier;
+  assert.equal(get("data").hidden, false);
+
+  const mixed = get("load").click();
+  requests[2].resolve(response("BBRI", { financial_currency: "USD", per_share: {} }));
+  await mixed;
+  assert.equal(get("eps").textContent, "—");
+  assert.equal(get("pb").textContent, "—");
+  assert.match(get("comparability").textContent, /mismatched currencies/);
+  const wrong = get("load").click();
+  requests[3].resolve(response("BBCA"));
+  await wrong;
+  assert.match(get("status").textContent, /Refresh failed/);
+  assert.equal(get("pb").textContent, "—");
+  symbol = "UNVR";
+  panel.update();
+  assert.equal(get("load").disabled, true);
+  assert.equal(get("data").hidden, true);
+  await get("load").click();
+  assert.equal(requests.length, 4);
+});

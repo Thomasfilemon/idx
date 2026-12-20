@@ -56,6 +56,7 @@ def smoke(browser, name, width, screenshots):
     quote_requests = 0
     older_responses = []
     fundamentals_responses = []
+    live_requests = []
 
     def serve(route):
         nonlocal market_requests, quote_requests
@@ -70,6 +71,9 @@ def smoke(browser, name, width, screenshots):
                 route.fulfill(status=503, json={"error": {"code": "unavailable"}}, headers=cors)
             else:
                 route.fulfill(json=QUOTES, headers=cors)
+        elif url.startswith(f"{API}/api/fundamentals/live?"):
+            live_requests.append(url)
+            route.abort()
         elif url.startswith(f"{API}/api/fundamentals?"):
             symbol = parse_qs(urlsplit(url).query)["symbol"][0]
             snapshot = None
@@ -447,10 +451,92 @@ def smoke(browser, name, width, screenshots):
     page.locator("#add").click()
     expect(page.locator("#history-retry")).to_be_visible()
     expect(page.locator("#history-status")).to_contain_text("Histori TLKM belum dapat dimuat")
+    assert not live_requests, "Public build must not request live fundamentals"
+    expect(page.locator("#live-fundamentals")).to_have_count(0)
     assert not errors, errors
     page.close()
     print(f"{name}: layout, keyboard interaction and recovery passed", flush=True)
 
+
+
+def private_smoke(browser, width, screenshots, preview):
+    """Synthetic data only; never sends a request to a real provider."""
+    site = "http://127.0.0.1:8765"
+    page = browser.new_page(viewport={"width": width, "height": 900},
+                            has_touch=width < 620, is_mobile=width < 620)
+    live_requests = []
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+
+    def serve(route):
+        parts = urlsplit(route.request.url)
+        if parts.netloc != "127.0.0.1:8765":
+            route.abort()
+            return
+        path = parts.path
+        symbol = parse_qs(parts.query).get("symbol", ["BBCA"])[0]
+        if path == "/api/fundamentals/live":
+            live_requests.append(symbol)
+            route.fulfill(json={"schema": "idx.fundamentals.v1", **OPTIONS,
+                "cached": True, "stale": True,
+                "data": {"symbol": symbol, "currency": "IDR",
+                         "valuation": {"market_cap": 1230000000000, "pe_trailing": 10, "price_to_book": 2},
+                         "per_share": {"eps_ttm": 100}, "profitability": {"roe_pct": 15, "roa_pct": 2.5},
+                         "dividend": {"yield_pct": 0}, "health": {"debt_to_equity": 0.6},
+                         "sources": ["fixture:summary"]}})
+        elif path == "/api/quote":
+            route.fulfill(json=QUOTES)
+        elif path == "/api/fundamentals":
+            route.fulfill(json={"schema": "idx.fundamentals.snapshot.v1", **OPTIONS,
+                "data": {"symbol": symbol, "snapshot": {"kind": "historical_pilot", "period": "annual",
+                    "period_end": "2025-12-31", "market_as_of": None, "verified_on": "2026-12-19",
+                    "metrics": {"eps_basic_idr_per_share": 100}, "sources": {}} if symbol == "BBCA" else None}})
+        elif path == "/api/history":
+            route.fulfill(json={"schema": "idx.daily-history.v1", **OPTIONS,
+                "data": {"symbol": symbol, "range": parse_qs(parts.query)["range"][0],
+                         "points": [], "currency": "IDR"}})
+        elif path == "/issuer-catalog.json":
+            route.fulfill(body=CATALOG, content_type="application/json")
+        elif path == "/stock.html":
+            route.fulfill(body=(preview / "stock.html").read_bytes(), content_type="text/html")
+        elif path in ASSETS:
+            filename, mime = ASSETS[path]
+            route.fulfill(body=(PUBLIC / filename).read_bytes(), content_type=mime)
+        elif path.startswith("/dashboard/") and path.endswith(".mjs"):
+            route.fulfill(body=(PUBLIC / path.lstrip("/")).read_bytes(), content_type="application/javascript")
+        else:
+            route.abort()
+
+    page.route("**/*", serve)
+    page.goto(site + "/stock.html?symbol=BBCA")
+    panel = page.locator("#live-fundamentals")
+    button = page.locator("#live-fundamentals-load")
+    expect(panel).to_be_visible()
+    expect(page.locator("#fundamentals-data")).to_be_visible()
+    expect(button).to_have_text("Load provider report")
+    assert not live_requests
+    button.click()
+    expect(page.locator("#live-fundamentals-cap")).to_have_text("1.23 tn IDR")
+    expect(page.locator("#live-fundamentals-yield")).to_have_text("0%")
+    expect(page.locator("#live-fundamentals-period")).to_contain_text("Not reported")
+    expect(page.locator("#live-fundamentals-status")).to_contain_text("stale")
+    assert panel.evaluate("(el) => el.scrollWidth <= el.clientWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.locator("#live-fundamentals").screenshot(path=screenshots / f"private-fundamentals-fixture-{width}.png")
+    page.locator("#dashboard-language").select_option("id")
+    expect(page.locator("#live-fundamentals-heading")).to_have_text("Fundamental dari penyedia data")
+    expect(page.locator("#live-fundamentals-cap")).to_have_text("1,23 T IDR")
+    page.locator("#symbol").fill("BBRI")
+    page.locator("#add").click()
+    expect(page.locator("#live-fundamentals-data")).to_be_hidden()
+    assert live_requests == ["BBCA"]
+    page.locator("#symbol").fill("UNVR")
+    page.locator("#add").click()
+    expect(button).to_be_disabled()
+    assert live_requests == ["BBCA"]
+    assert not errors, errors
+    page.close()
+    print(f"private preview {width}px: opt-in, data, localization and selection passed", flush=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -468,4 +554,9 @@ if __name__ == "__main__":
         smoke(browser, "tablet", 768, args.screenshots)
         smoke(browser, "desktop-narrow", 980, args.screenshots)
         smoke(browser, "desktop", 1440, args.screenshots)
+        with tempfile.TemporaryDirectory() as preview:
+            subprocess.run([sys.executable, PUBLIC.parent / "scripts/dashboard-pages.py", preview,
+                            "--live-fundamentals-preview"], check=True)
+            private_smoke(browser, 390, args.screenshots, Path(preview))
+            private_smoke(browser, 1440, args.screenshots, Path(preview))
         browser.close()

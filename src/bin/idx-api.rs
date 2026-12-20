@@ -31,6 +31,8 @@ use tokio::sync::{Mutex, Semaphore};
 
 #[path = "idx-api/fundamentals.rs"]
 mod fundamentals;
+#[path = "idx-api/fundamentals_live.rs"]
+mod fundamentals_live;
 
 const TIMEOUT: Duration = Duration::from_secs(25);
 const MARKET_TTL: Duration = Duration::from_secs(60);
@@ -45,6 +47,7 @@ struct AppState {
     index: Symbol,
     quote_slots: Arc<Semaphore>,
     history_slots: Arc<Semaphore>,
+    live_fundamentals: Option<Arc<fundamentals_live::Access>>,
     market: Arc<Mutex<Option<(Instant, MarketResult)>>>,
 }
 
@@ -645,12 +648,21 @@ async fn limit_api(State(budget): State<Arc<ApiBudget>>, req: Request, next: Nex
     next.run(req).await
 }
 
-fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<HeaderValue>) -> Router {
-    Router::new()
+fn router(
+    provider: Arc<dyn Provider>,
+    universe: Vec<Issuer>,
+    origins: Vec<HeaderValue>,
+    live_fundamentals: Option<Arc<fundamentals_live::Access>>,
+) -> Router {
+    let mut routes = Router::new()
         .route("/api/quote", get(quote))
         .route("/api/market", get(market))
         .route("/api/history", get(history))
-        .route("/api/fundamentals", get(fundamentals::get))
+        .route("/api/fundamentals", get(fundamentals::get));
+    if live_fundamentals.is_some() {
+        routes = routes.route("/api/fundamentals/live", get(fundamentals_live::get));
+    }
+    routes
         .route_layer(middleware::from_fn_with_state(
             Arc::new(ApiBudget {
                 window: Mutex::new((Instant::now(), 0)),
@@ -665,6 +677,7 @@ fn router(provider: Arc<dyn Provider>, universe: Vec<Issuer>, origins: Vec<Heade
             index: Symbol::parse("^JKSE").expect("valid composite index"),
             quote_slots: Arc::new(Semaphore::new(4)),
             history_slots: Arc::new(Semaphore::new(2)),
+            live_fundamentals,
             market: Arc::new(Mutex::new(None)),
         })
         .layer(middleware::from_fn_with_state(
@@ -745,6 +758,7 @@ async fn main() -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => vec![],
         Err(err) => return Err(err.into()),
     };
+    let live_fundamentals = fundamentals_live::Access::from_env()?.map(Arc::new);
     let context = build_context(&GlobalOpts {
         output: None,
         provider: None,
@@ -763,9 +777,12 @@ async fn main() -> anyhow::Result<()> {
     anyhow::ensure!(!universe.is_empty(), "IDX universe is empty");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(address = %listener.local_addr()?, "idx-api listening");
-    axum::serve(listener, router(context.provider, universe, origins))
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    axum::serve(
+        listener,
+        router(context.provider, universe, origins, live_fundamentals),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
     Ok(())
 }
 #[cfg(test)]
@@ -899,7 +916,7 @@ mod tests {
         }
 
         async fn fundamentals(&self, _: &Symbol) -> idx::Result<Sourced<idx::model::Fundamentals>> {
-            unreachable!("API never fetches fundamentals")
+            unreachable!("historical and market fixture must not fetch live fundamentals")
         }
     }
 
@@ -930,7 +947,12 @@ mod tests {
 
     #[tokio::test]
     async fn history_trims_daily_points_and_preserves_provider_metadata() {
-        let app = router(Arc::new(Fixture(0.into(), false)), one_issuer(), vec![]);
+        let app = router(
+            Arc::new(Fixture(0.into(), false)),
+            one_issuer(),
+            vec![],
+            None,
+        );
         let (status, body) = request(app, "/api/history?symbol=bbca.jk&range=3w").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["schema"], SCHEMA_DAILY_HISTORY);
@@ -951,7 +973,12 @@ mod tests {
 
     #[tokio::test]
     async fn indicator_ranges_request_same_source_and_crop_after_calculation() {
-        let app = router(Arc::new(Fixture(0.into(), true)), one_issuer(), vec![]);
+        let app = router(
+            Arc::new(Fixture(0.into(), true)),
+            one_issuer(),
+            vec![],
+            None,
+        );
         let (status, short) = request(
             app.clone(),
             "/api/history?symbol=BBCA&range=3w&indicators=true",
@@ -976,7 +1003,12 @@ mod tests {
 
     #[tokio::test]
     async fn daily_history_pages_keep_initial_range_and_indicator_values() {
-        let app = router(Arc::new(Fixture(0.into(), true)), one_issuer(), vec![]);
+        let app = router(
+            Arc::new(Fixture(0.into(), true)),
+            one_issuer(),
+            vec![],
+            None,
+        );
         let (status, first) = request(
             app.clone(),
             "/api/history?symbol=BBCA&range=3w&indicators=true",
@@ -1032,7 +1064,12 @@ mod tests {
 
     #[tokio::test]
     async fn weekly_pages_are_disjoint_and_keep_warmed_up_indicators() {
-        let app = router(Arc::new(Fixture(0.into(), true)), one_issuer(), vec![]);
+        let app = router(
+            Arc::new(Fixture(0.into(), true)),
+            one_issuer(),
+            vec![],
+            None,
+        );
         let (status, first) = request(
             app.clone(),
             "/api/history?symbol=BBCA&range=all&indicators=true",
@@ -1207,7 +1244,7 @@ mod tests {
 
     #[tokio::test]
     async fn history_rejects_invalid_ranges_and_non_stock_symbols() {
-        let app = router(Arc::new(OfflineProvider), one_issuer(), vec![]);
+        let app = router(Arc::new(OfflineProvider), one_issuer(), vec![], None);
         for path in [
             "/api/history?symbol=BBCA",
             "/api/history?symbol=BBCA&range=max",
@@ -1223,7 +1260,12 @@ mod tests {
 
     #[tokio::test]
     async fn quote_success_preserves_metadata_and_nullable_fields() {
-        let app = router(Arc::new(Fixture(0.into(), false)), one_issuer(), vec![]);
+        let app = router(
+            Arc::new(Fixture(0.into(), false)),
+            one_issuer(),
+            vec![],
+            None,
+        );
         let (status, body) =
             request(app.clone(), "/api/quote?symbols=%20bbca.jk%20,BBRI,BBCA").await;
         assert_eq!(status, StatusCode::OK);
@@ -1246,7 +1288,7 @@ mod tests {
     #[tokio::test]
     async fn market_preserves_timestamp_and_shares_refresh_with_concurrent_calls() {
         let provider = Arc::new(Fixture(0.into(), false));
-        let app = router(provider.clone(), one_issuer(), vec![]);
+        let app = router(provider.clone(), one_issuer(), vec![], None);
         let ((status, first), (_, second)) = tokio::join!(
             request(app.clone(), "/api/market"),
             request(app.clone(), "/api/market")
@@ -1263,7 +1305,12 @@ mod tests {
 
     #[tokio::test]
     async fn market_index_has_dashboard_fields() {
-        let app = router(Arc::new(Fixture(0.into(), true)), one_issuer(), vec![]);
+        let app = router(
+            Arc::new(Fixture(0.into(), true)),
+            one_issuer(),
+            vec![],
+            None,
+        );
         let (status, body) = request(app, "/api/market").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["data"]["index"]["price"].as_f64(), Some(123.0));
@@ -1276,7 +1323,11 @@ mod tests {
     }
 
     async fn call(uri: &str) -> (StatusCode, Value) {
-        request(router(Arc::new(OfflineProvider), one_issuer(), vec![]), uri).await
+        request(
+            router(Arc::new(OfflineProvider), one_issuer(), vec![], None),
+            uri,
+        )
+        .await
     }
 
     async fn request(app: Router, uri: &str) -> (StatusCode, Value) {
@@ -1291,7 +1342,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_budget_limits_api_requests_and_keeps_liveness_available() {
-        let app = router(Arc::new(OfflineProvider), one_issuer(), vec![]);
+        let app = router(Arc::new(OfflineProvider), one_issuer(), vec![], None);
         let oversized = "/api/history?".to_string() + &"a".repeat(2049);
         assert_eq!(
             request(app.clone(), &oversized).await.0,
@@ -1358,7 +1409,7 @@ mod tests {
 
     #[tokio::test]
     async fn historical_fundamentals_are_independent_of_live_providers_and_cacheable() {
-        let app = router(Arc::new(OfflineProvider), one_issuer(), vec![]);
+        let app = router(Arc::new(OfflineProvider), one_issuer(), vec![], None);
         assert_eq!(
             request(app.clone(), "/api/market").await.0,
             StatusCode::SERVICE_UNAVAILABLE

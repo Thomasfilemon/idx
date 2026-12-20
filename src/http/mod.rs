@@ -6,7 +6,9 @@
 //! the source refuses ([`Fetcher::get_unless`]). The
 //! [`Backend`] trait lets tests substitute recorded fixtures for the network.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -60,6 +62,26 @@ pub trait Backend: Send + Sync {
     }
 }
 
+tokio::task_local! {
+    static REQUEST_ATTEMPTS: Cell<usize>;
+}
+
+/// Count actual outbound backend GET/POST attempts made by the supplied future.
+/// Cache hits never enter the backend. Redirects/internal HTTP client retries
+/// are not separate attempts here; no request URL or credential is recorded.
+pub async fn count_request_attempts<F: Future>(future: F) -> (F::Output, usize) {
+    REQUEST_ATTEMPTS
+        .scope(Cell::new(0), async {
+            let result = future.await;
+            (result, REQUEST_ATTEMPTS.with(Cell::get))
+        })
+        .await
+}
+
+fn record_request_attempt() {
+    let _ = REQUEST_ATTEMPTS.try_with(|count| count.set(count.get() + 1));
+}
+
 pub struct ReqwestBackend {
     client: reqwest::Client,
 }
@@ -88,6 +110,7 @@ impl Backend for ReqwestBackend {
             req = req.header(k.as_str(), v.as_str());
         }
         tracing::debug!(url = redact_urls(url), "GET");
+        record_request_attempt();
         let resp = req.send().await?;
         read_response(url, resp).await
     }
@@ -108,6 +131,7 @@ impl Backend for ReqwestBackend {
             req = req.header(k.as_str(), v.as_str());
         }
         tracing::debug!(url = redact_urls(url), "POST");
+        record_request_attempt();
         let resp = req.send().await?;
         read_response(url, resp).await
     }
@@ -975,5 +999,29 @@ mod tests {
     fn cookie_header_building() {
         let c = cookie_pairs(&["A3=abc; Domain=.yahoo.com; Secure", "B=1; Path=/", "A3=zzz"]);
         assert_eq!(c, "A3=zzz; B=1");
+    }
+}
+
+#[cfg(test)]
+mod request_attempt_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn attempts_are_scoped_and_do_not_leak_to_other_requests() {
+        record_request_attempt();
+        let (first, second) = tokio::join!(
+            count_request_attempts(async {
+                record_request_attempt();
+                tokio::task::yield_now().await;
+                record_request_attempt();
+            }),
+            count_request_attempts(async {
+                record_request_attempt();
+                tokio::task::yield_now().await;
+            })
+        );
+        assert_eq!(first.1, 2);
+        assert_eq!(second.1, 1);
+        assert_eq!(count_request_attempts(async {}).await.1, 0);
     }
 }

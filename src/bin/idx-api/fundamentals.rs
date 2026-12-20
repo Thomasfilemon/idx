@@ -1,5 +1,4 @@
-//! A bounded fiscal-year pilot. The CLI's provider chain is deliberately not
-//! called here until public display and caching of a live feed are licensed.
+//! Serves the bundled fiscal-year fundamentals snapshot.
 
 use std::sync::OnceLock;
 
