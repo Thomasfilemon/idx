@@ -425,3 +425,8 @@ th[aria-sort] .history-sort span:last-child { color: var(--history-accent); }
 .fundamentals-panel .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .fundamentals-panel .detail-grid > div { background: #192231; }
 .fundamentals-panel a { text-decoration: underline; text-underline-offset: 2px; color: #c8efb2; }
+
+.live-fundamentals-panel .action-button { min-height: 44px; margin-bottom: 12px; }
+.live-fundamentals-panel .detail-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+.live-fundamentals-panel .detail-grid > div { min-width: 0; }
+.live-fundamentals-panel .notice { overflow-wrap: anywhere; }

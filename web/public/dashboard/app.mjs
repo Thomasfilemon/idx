@@ -6,6 +6,7 @@ import { createMarketPanel } from "./market.mjs";
 import { createWatchlistPanel, normalizeSymbol, validSymbol } from "./watchlist.mjs";
 import { createHistoryPanel } from "./history.mjs";
 import { createFundamentalsPanel } from "./fundamentals.mjs";
+import { createLiveFundamentalsPanel } from "./fundamentals-live.mjs";
 
 export function initDashboard({ document, fetch, storage }) {
   const $ = id => document.getElementById(id);
@@ -37,10 +38,16 @@ export function initDashboard({ document, fetch, storage }) {
   const market = page === "stock" ? null : createMarketPanel({ ...context, onStatusChange: renderRefresh });
   const watchlist = page === "market" ? null : createWatchlistPanel({ ...context,
     initialSymbol: route.symbol, onStatusChange: renderRefresh,
-    onSelect: () => { saveRoute("pushState"); history.update(); fundamentals?.update(); },
+    onSelect: () => { saveRoute("pushState"); history.update(); fundamentals?.update(); liveFundamentals?.update(); },
   });
   const history = watchlist && createHistoryPanel({ ...context, selectedSymbol: watchlist.selected });
   const fundamentals = stockPage ? createFundamentalsPanel({ ...context, selectedSymbol: watchlist.selected }) : null;
+  // The private panel requires an explicit preview build and a loopback origin.
+  // A public build has no panel and must never request the private endpoint.
+  const liveFundamentals = stockPage && $("live-fundamentals")
+    && browser.location.hostname === "127.0.0.1"
+    && document.querySelector('meta[name="idx-api-base"]')?.content === ""
+    ? createLiveFundamentalsPanel({ ...context, selectedSymbol: watchlist.selected }) : null;
   function saveRoute(method) {
     if (!stockPage) return;
     const url = new URL(browser.location.href);
@@ -52,6 +59,7 @@ export function initDashboard({ document, fetch, storage }) {
     $("history-range").value = route.range;
     history.update();
     fundamentals.update();
+    liveFundamentals?.update();
     saveRoute("replaceState");
     $("history-range").addEventListener("change", () => saveRoute("pushState"));
     browser.addEventListener("popstate", () => {
@@ -61,6 +69,7 @@ export function initDashboard({ document, fetch, storage }) {
       saveRoute("replaceState");
       history.update();
       fundamentals.update();
+      liveFundamentals?.update();
     });
   }
   function renderRefresh() {
@@ -94,6 +103,7 @@ export function initDashboard({ document, fetch, storage }) {
     watchlist?.render();
     history?.render();
     if (stockPage) fundamentals.render();
+    liveFundamentals?.render();
     renderRefresh();
   });
   load();

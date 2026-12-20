@@ -1,6 +1,6 @@
 """Emit standalone Pages documents from the shared dashboard shell and panel markup."""
 from pathlib import Path
-import sys
+import argparse
 
 PUBLIC = Path(__file__).resolve().parents[1] / "public"
 ROUTES = {
@@ -11,7 +11,7 @@ ROUTES = {
 }
 
 
-def pages(destination):
+def pages(destination, live_fundamentals_preview=False):
     destination.mkdir(parents=True, exist_ok=True)
     source = (PUBLIC / "dashboard.html").read_text(encoding="utf-8")
     for page, (file, title, english) in ROUTES.items():
@@ -20,6 +20,10 @@ def pages(destination):
         for line in source.splitlines(keepends=True):
             if line.startswith("<!-- pages "):
                 active.append(active[-1] and page in line.split()[2:-1])
+            elif line.startswith("<!-- live fundamentals start -->"):
+                active.append(active[-1] and live_fundamentals_preview)
+            elif line.startswith("<!-- live fundamentals end -->"):
+                active.pop()
             elif line.startswith("<!-- end pages -->"):
                 active.pop()
             elif active[-1]:
@@ -55,8 +59,17 @@ def pages(destination):
                                 '<div class="dashboard-body">' + panel)
 
             html = html.replace('<span id="mode" class="mode" data-en="Loading market data…">Memuat data pasar…</span>', '')
+        if live_fundamentals_preview:
+            html = html.replace('name="idx-api-base" content="https://idx-api-1bd1.onrender.com"',
+                                'name="idx-api-base" content=""')
+            html = html.replace("connect-src 'self' https://idx-api-1bd1.onrender.com", "connect-src 'self'")
         (destination / file).write_text(html, encoding="utf-8")
 
 
 if __name__ == "__main__":
-    pages(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("--live-fundamentals-preview", action="store_true",
+                        help="Generate a loopback-only private preview, not for publication")
+    args = parser.parse_args()
+    pages(args.destination, args.live_fundamentals_preview)
