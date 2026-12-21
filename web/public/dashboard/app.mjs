@@ -42,11 +42,7 @@ export function initDashboard({ document, fetch, storage }) {
   });
   const history = watchlist && createHistoryPanel({ ...context, selectedSymbol: watchlist.selected });
   const fundamentals = stockPage ? createFundamentalsPanel({ ...context, selectedSymbol: watchlist.selected }) : null;
-  // The private panel requires an explicit preview build and a loopback origin.
-  // A public build has no panel and must never request the private endpoint.
   const liveFundamentals = stockPage && $("live-fundamentals")
-    && browser.location.hostname === "127.0.0.1"
-    && document.querySelector('meta[name="idx-api-base"]')?.content === ""
     ? createLiveFundamentalsPanel({ ...context, selectedSymbol: watchlist.selected }) : null;
   function saveRoute(method) {
     if (!stockPage) return;

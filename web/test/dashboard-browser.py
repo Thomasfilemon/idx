@@ -73,7 +73,14 @@ def smoke(browser, name, width, screenshots):
                 route.fulfill(json=QUOTES, headers=cors)
         elif url.startswith(f"{API}/api/fundamentals/live?"):
             live_requests.append(url)
-            route.abort()
+            symbol = parse_qs(urlsplit(url).query)["symbol"][0]
+            route.fulfill(json={"schema": "idx.fundamentals.v1", **OPTIONS,
+                "cached": True, "stale": False,
+                "data": {"symbol": symbol, "currency": "IDR",
+                         "valuation": {"market_cap": 1230000000000, "pe_trailing": 10, "price_to_book": 2},
+                         "per_share": {"eps_ttm": 100}, "profitability": {"roe_pct": 15, "roa_pct": 2.5},
+                         "dividend": {"yield_pct": 0}, "health": {"debt_to_equity": 0.6},
+                         "sources": ["fixture:summary"]}}, headers=cors)
         elif url.startswith(f"{API}/api/fundamentals?"):
             symbol = parse_qs(urlsplit(url).query)["symbol"][0]
             snapshot = None
@@ -264,6 +271,9 @@ def smoke(browser, name, width, screenshots):
     page.goto(SITE + "/stock.html?symbol=bbri.jk&range=3y")
     expect(page.locator("#detail-title")).to_contain_text("BBRI")
     expect(page.locator("#history-range")).to_have_value("3y")
+    expect(page.locator("#live-fundamentals")).to_be_visible()
+    expect(page.locator("#live-fundamentals-data")).to_be_visible()
+    assert live_requests[-1].endswith("/api/fundamentals/live?symbol=BBRI")
     assert (market_requests, quote_requests) == (counts[0] + 1, counts[1] + 1)
     expect(page.locator("section#history-panel")).to_be_visible()
     expect(page.locator("#chart-symbol")).to_have_text("BBRI")
@@ -451,15 +461,15 @@ def smoke(browser, name, width, screenshots):
     page.locator("#add").click()
     expect(page.locator("#history-retry")).to_be_visible()
     expect(page.locator("#history-status")).to_contain_text("Histori TLKM belum dapat dimuat")
-    assert not live_requests, "Public build must not request live fundamentals"
-    expect(page.locator("#live-fundamentals")).to_have_count(0)
+    assert live_requests, "Public build must load live fundamentals automatically"
+    expect(page.locator("#live-fundamentals")).to_be_visible()
     assert not errors, errors
     page.close()
     print(f"{name}: layout, keyboard interaction and recovery passed", flush=True)
 
 
 
-def private_smoke(browser, width, screenshots, preview):
+def preview_smoke(browser, width, screenshots, preview):
     """Synthetic data only; never sends a request to a real provider."""
     site = "http://127.0.0.1:8765"
     page = browser.new_page(viewport={"width": width, "height": 900},
@@ -513,9 +523,8 @@ def private_smoke(browser, width, screenshots, preview):
     button = page.locator("#live-fundamentals-load")
     expect(panel).to_be_visible()
     expect(page.locator("#fundamentals-data")).to_be_visible()
-    expect(button).to_have_text("Load provider report")
-    assert not live_requests
-    button.click()
+    expect(button).to_have_text("Refresh report")
+    assert live_requests == ["BBCA"]
     expect(page.locator("#live-fundamentals-cap")).to_have_text("1.23 tn IDR")
     expect(page.locator("#live-fundamentals-yield")).to_have_text("0%")
     expect(page.locator("#live-fundamentals-period")).to_contain_text("Not reported")
@@ -528,15 +537,15 @@ def private_smoke(browser, width, screenshots, preview):
     expect(page.locator("#live-fundamentals-cap")).to_have_text("1,23 T IDR")
     page.locator("#symbol").fill("BBRI")
     page.locator("#add").click()
-    expect(page.locator("#live-fundamentals-data")).to_be_hidden()
-    assert live_requests == ["BBCA"]
+    expect(page.locator("#live-fundamentals-data")).to_be_visible()
+    assert live_requests == ["BBCA", "BBRI"]
     page.locator("#symbol").fill("UNVR")
     page.locator("#add").click()
     expect(button).to_be_disabled()
-    assert live_requests == ["BBCA"]
+    assert live_requests == ["BBCA", "BBRI"]
     assert not errors, errors
     page.close()
-    print(f"private preview {width}px: opt-in, data, localization and selection passed", flush=True)
+    print(f"local preview {width}px: automatic data, localization and selection passed", flush=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -556,7 +565,7 @@ if __name__ == "__main__":
         smoke(browser, "desktop", 1440, args.screenshots)
         with tempfile.TemporaryDirectory() as preview:
             subprocess.run([sys.executable, PUBLIC.parent / "scripts/dashboard-pages.py", preview,
-                            "--live-fundamentals-preview"], check=True)
-            private_smoke(browser, 390, args.screenshots, Path(preview))
-            private_smoke(browser, 1440, args.screenshots, Path(preview))
+                            "--loopback-api"], check=True)
+            preview_smoke(browser, 390, args.screenshots, Path(preview))
+            preview_smoke(browser, 1440, args.screenshots, Path(preview))
         browser.close()

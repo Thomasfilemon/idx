@@ -1,8 +1,8 @@
-//! Private, opt-in feasibility experiment. The public FY2025 snapshot is independent.
+//! Public pilot fundamentals feed. The public FY2025 snapshot remains independent.
 
 use axum::{
     extract::{rejection::QueryRejection, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
@@ -10,54 +10,21 @@ use idx::{
     http::count_request_attempts, model::Symbol, output::json::SCHEMA_FUNDAMENTALS, service,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
 use super::{error, provider_error, public_envelope, timed_out, unavailable, AppState, TIMEOUT};
 
-const TOKEN_ENV: &str = "IDX_API_FUNDAMENTALS_LIVE_TOKEN";
 const PILOT: [&str; 5] = ["BBCA", "BBRI", "BMRI", "TLKM", "ASII"];
 
 pub(super) struct Access {
-    digest: [u8; 32],
     slots: Semaphore,
 }
 
 impl Access {
-    fn new(token: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()),
-            "{TOKEN_ENV} must be a 64-character hex token"
-        );
-        Ok(Self {
-            digest: Sha256::digest(token.as_bytes()).into(),
+    pub(super) fn new() -> Self {
+        Self {
             slots: Semaphore::new(1),
-        })
-    }
-
-    pub(super) fn from_env() -> anyhow::Result<Option<Self>> {
-        match std::env::var(TOKEN_ENV) {
-            Ok(token) => Self::new(&token).map(Some),
-            Err(std::env::VarError::NotPresent) => Ok(None),
-            Err(_) => anyhow::bail!("Invalid {TOKEN_ENV}"),
         }
-    }
-
-    fn authorized(&self, headers: &HeaderMap) -> bool {
-        let Some(token) = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-        else {
-            return false;
-        };
-        // Compare fixed-size digests without early-exit byte comparisons.
-        let actual = Sha256::digest(token.as_bytes());
-        self.digest
-            .iter()
-            .zip(actual.iter())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
     }
 }
 
@@ -75,44 +42,36 @@ fn invalid() -> super::ApiError {
     )
 }
 
-fn private(response: impl IntoResponse) -> Response {
+fn public(response: impl IntoResponse) -> Response {
     let mut response = response.into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
+        HeaderValue::from_static("public, max-age=300, stale-while-revalidate=300"),
     );
     response
 }
 
 pub(super) async fn get(
     State(state): State<AppState>,
-    headers: HeaderMap,
     query: Result<Query<LiveQuery>, QueryRejection>,
 ) -> Response {
     let Some(access) = state.live_fundamentals.as_ref() else {
-        return private(StatusCode::NOT_FOUND);
+        return public(StatusCode::NOT_FOUND);
     };
-    if !access.authorized(&headers) {
-        return private(error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "Staging experiment requires authorization.",
-        ));
-    }
     let Ok(Query(query)) = query else {
-        return private(invalid());
+        return public(invalid());
     };
     let Ok(symbol) = Symbol::parse(&query.symbol) else {
-        return private(invalid());
+        return public(invalid());
     };
     if symbol.is_index()
         || !PILOT.contains(&symbol.as_str())
         || !state.universe.iter().any(|issuer| issuer.symbol == symbol)
     {
-        return private(invalid());
+        return public(invalid());
     }
     let Ok(_slot) = access.slots.try_acquire() else {
-        return private(unavailable());
+        return public(unavailable());
     };
 
     let (result, attempts) = count_request_attempts(tokio::time::timeout(
@@ -121,9 +80,9 @@ pub(super) async fn get(
     ))
     .await;
     let response = match result {
-        Ok(Ok(data)) => private(Json(public_envelope(SCHEMA_FUNDAMENTALS, data))),
-        Ok(Err(err)) => private(provider_error(err)),
-        Err(_) => private(timed_out()),
+        Ok(Ok(data)) => public(Json(public_envelope(SCHEMA_FUNDAMENTALS, data))),
+        Ok(Err(err)) => public(provider_error(err)),
+        Err(_) => public(timed_out()),
     };
     let mut response = response;
     response.headers_mut().insert(
@@ -253,22 +212,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabled_unauthorized_and_invalid_requests_never_fetch() {
+    async fn disabled_and_invalid_requests_never_fetch() {
         let (provider, app) = fixture(Mode::Complete, None);
         assert_eq!(
             request(app, LIVE, Some(TOKEN)).await.status(),
             StatusCode::NOT_FOUND
         );
         assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
-        let (provider, app) = fixture(Mode::Complete, Some(Arc::new(Access::new(TOKEN).unwrap())));
-        for token in [None, Some("incorrect")] {
-            let response = request(app.clone(), LIVE, token).await;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-            assert_eq!(
-                response.headers()[header::CACHE_CONTROL],
-                "private, no-store"
-            );
-        }
+        let (provider, app) = fixture(Mode::Complete, Some(Arc::new(Access::new())));
+        let response = request(app.clone(), LIVE, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "public, max-age=300, stale-while-revalidate=300"
+        );
         for uri in [
             "/api/fundamentals/live",
             "/api/fundamentals/live?symbol=BBCA,BBRI",
@@ -280,17 +237,17 @@ mod tests {
             "/api/fundamentals/live?symbol=BBCA&extra=1",
         ] {
             assert_eq!(
-                request(app.clone(), uri, Some(TOKEN)).await.status(),
+                request(app.clone(), uri, None).await.status(),
                 StatusCode::BAD_REQUEST
             );
         }
-        assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
     }
 
     #[tokio::test]
     async fn full_and_partial_reports_match_shared_cli_service() {
         for mode in [Mode::Complete, Mode::Partial] {
-            let (provider, app) = fixture(mode, Some(Arc::new(Access::new(TOKEN).unwrap())));
+            let (provider, app) = fixture(mode, Some(Arc::new(Access::new())));
             let cli = service::fundamentals(provider.as_ref(), &Symbol::parse("BBCA").unwrap())
                 .await
                 .unwrap();
@@ -302,11 +259,11 @@ mod tests {
                 assert!(expected["data"]["per_share"]["eps_ttm"].is_null());
                 assert_eq!(expected["stale_reason"], "fetch_failed");
             }
-            let response = request(app, "/api/fundamentals/live?symbol=bbca.jk", Some(TOKEN)).await;
+            let response = request(app, "/api/fundamentals/live?symbol=bbca.jk", None).await;
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(
                 response.headers()[header::CACHE_CONTROL],
-                "private, no-store"
+                "public, max-age=300, stale-while-revalidate=300"
             );
             assert_eq!(response.headers()["x-idx-upstream-attempts"], "0");
             assert_eq!(json(response).await, expected);
@@ -316,9 +273,9 @@ mod tests {
 
     #[tokio::test]
     async fn timed_out_request_releases_slot() {
-        let access = Arc::new(Access::new(TOKEN).unwrap());
+        let access = Arc::new(Access::new());
         let (provider, app) = fixture(Mode::Pending, Some(access.clone()));
-        let response = request(app, LIVE, Some(TOKEN)).await;
+        let response = request(app, LIVE, None).await;
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
         assert_eq!(json(response).await["error"]["code"], "timeout");
         assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
@@ -327,7 +284,7 @@ mod tests {
 
     #[tokio::test]
     async fn failure_is_sanitized_and_single_slot_does_not_block_snapshot() {
-        let access = Arc::new(Access::new(TOKEN).unwrap());
+        let access = Arc::new(Access::new());
         let (provider, app) = fixture(Mode::Failed, Some(access.clone()));
         let permit = access.slots.acquire().await.unwrap();
         assert_eq!(

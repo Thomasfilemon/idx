@@ -67,13 +67,14 @@ export function createLiveFundamentalsPanel({ document, api, formatting, tr, sel
     $("fetched").textContent = tr("Diambil", "Fetched") + ": " + formatting.date(meta.fetched_at);
   }
 
-  function update() {
+  function update(force = false) {
     const next = selectedSymbol();
-    if (next === symbol) return;
+    if (!force && next === symbol) return;
     panel.controller?.abort();
     Object.assign(panel, createPanelState());
     symbol = next;
     render();
+    if (PILOT.has(symbol)) load();
   }
 
   function load() {

@@ -11,7 +11,7 @@ ROUTES = {
 }
 
 
-def pages(destination, live_fundamentals_preview=False):
+def pages(destination, loopback_api=False):
     destination.mkdir(parents=True, exist_ok=True)
     source = (PUBLIC / "dashboard.html").read_text(encoding="utf-8")
     for page, (file, title, english) in ROUTES.items():
@@ -21,7 +21,7 @@ def pages(destination, live_fundamentals_preview=False):
             if line.startswith("<!-- pages "):
                 active.append(active[-1] and page in line.split()[2:-1])
             elif line.startswith("<!-- live fundamentals start -->"):
-                active.append(active[-1] and live_fundamentals_preview)
+                active.append(active[-1])
             elif line.startswith("<!-- live fundamentals end -->"):
                 active.pop()
             elif line.startswith("<!-- end pages -->"):
@@ -59,7 +59,7 @@ def pages(destination, live_fundamentals_preview=False):
                                 '<div class="dashboard-body">' + panel)
 
             html = html.replace('<span id="mode" class="mode" data-en="Loading market data…">Memuat data pasar…</span>', '')
-        if live_fundamentals_preview:
+        if loopback_api:
             html = html.replace('name="idx-api-base" content="https://idx-api-1bd1.onrender.com"',
                                 'name="idx-api-base" content=""')
             html = html.replace("connect-src 'self' https://idx-api-1bd1.onrender.com", "connect-src 'self'")
@@ -69,7 +69,7 @@ def pages(destination, live_fundamentals_preview=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
-    parser.add_argument("--live-fundamentals-preview", action="store_true",
-                        help="Generate a loopback-only private preview, not for publication")
+    parser.add_argument("--loopback-api", action="store_true",
+                        help="Use same-origin API endpoints for local previews")
     args = parser.parse_args()
-    pages(args.destination, args.live_fundamentals_preview)
+    pages(args.destination, args.loopback_api)

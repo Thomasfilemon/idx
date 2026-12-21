@@ -42,8 +42,7 @@ jobs:
           set -euo pipefail
           mkdir -p _site
           python3 web/scripts/dashboard-pages.py _site
-          # Private provider reports are excluded from every published document.
-          if grep -q 'id="live-fundamentals"' _site/*.html; then exit 1; fi
+          grep -q 'id="live-fundamentals"' _site/stock.html
           cp web/public/dashboard.css _site/dashboard.css
           cp web/public/dashboard.js _site/dashboard.js
           # A release-specific module directory prevents mixed cached module graphs.

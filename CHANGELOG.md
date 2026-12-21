@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The Stock Explorer automatically displays provider-reported live fundamentals
+  for BBCA, BBRI, BMRI, TLKM and ASII; the live API is publicly accessible and
+  caches responses for five minutes.
+
 ## [0.8.3] - 2026-11-13
 
 ### Fixed

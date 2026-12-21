@@ -225,35 +225,19 @@ tests. Live feed access, public display, caching and redistribution must be
 cleared before replacing the curated snapshot with provider data. The CLI's
 existing provider and cache behavior is independent of this pilot.
 
-### Private provider-reported fundamentals preview
+### Public provider-reported fundamentals pilot
 
-The FY2025 historical snapshot remains the public feature. The optional
-`GET /api/fundamentals/live?symbol=BBCA` route reuses the upstream Rust
-fundamentals service and is not registered unless
-`IDX_API_FUNDAMENTALS_LIVE_TOKEN` is configured (64 hexadecimal characters).
-It admits one authenticated operation at a time, only for BBCA, BBRI, BMRI,
-TLKM and ASII. It uses the existing provider chain/cache and deadline.
-Keep this variable **unset in production** unless applicable data-use
-authorization and a suitable access-control design have been established.
-No permission for public redistribution is assumed.
+The FY2025 historical snapshot remains available alongside the provider-reported
+pilot. `GET /api/fundamentals/live?symbol=BBCA` reuses the upstream Rust
+fundamentals service and is registered for public API requests. It admits one
+operation at a time, only for BBCA, BBRI, BMRI, TLKM and ASII, and uses the
+existing provider chain/cache and deadline.
 
-For authorized private staging evaluation, enter the staging token without
-putting it in shell history, then run the local preview:
-
-```sh
-read -rs IDX_API_FUNDAMENTALS_LIVE_TOKEN
-export IDX_API_FUNDAMENTALS_LIVE_TOKEN
-python3 web/scripts/dashboard-fundamentals-preview.py
-unset IDX_API_FUNDAMENTALS_LIVE_TOKEN
-```
-
-Open the printed loopback URL. Use the explicit report loading button; changing
-ticker or refreshing the general dashboard never initiates a live report.
-The development helper binds to 127.0.0.1, keeps credentials server-side, refuses
-cross-origin requests and redirects, and forwards only the existing API paths
-to the fixed staging host. Do not publish, share or port-forward the preview.
-The default Pages generator omits the live panel and the production workflow
-checks that omission. The optional preview build is not a deployment artifact.
+The Stock Explorer displays the live panel on opening and loads it automatically
+for a pilot ticker. Changing ticker loads the selected issuer automatically;
+the report button is retained for manual refresh. Public responses use cache
+headers appropriate to the provider report and must only be enabled when the
+provider data-use authorization permits public redistribution.
 
 The panel shows eight provider-reported metrics, sources, retrieval time,
 cache/stale state, and reported periods and currencies when available.

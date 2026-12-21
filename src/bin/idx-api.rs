@@ -758,7 +758,7 @@ async fn main() -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => vec![],
         Err(err) => return Err(err.into()),
     };
-    let live_fundamentals = fundamentals_live::Access::from_env()?.map(Arc::new);
+    let live_fundamentals = Some(Arc::new(fundamentals_live::Access::new()));
     let context = build_context(&GlobalOpts {
         output: None,
         provider: None,
