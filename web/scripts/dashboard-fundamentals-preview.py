@@ -1,7 +1,5 @@
-"""Serve a private loopback Stock Explorer preview with a server-side staging token."""
+"""Serve a loopback Stock Explorer preview for local public-pilot evaluation."""
 import argparse
-import os
-import re
 import shutil
 import subprocess
 import sys
@@ -58,7 +56,6 @@ class PreviewHandler(SimpleHTTPRequestHandler):
             if set(params) != {"symbol"} or len(params["symbol"]) != 1 or params["symbol"][0] not in PILOT:
                 self.send_error(400)
                 return
-            headers["Authorization"] = "Bearer " + self.server.token
         try:
             with build_opener(NoRedirect()).open(Request(STAGING + self.path, headers=headers),
                                                   timeout=80) as response:
@@ -87,13 +84,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
-    token = os.environ.get("IDX_API_FUNDAMENTALS_LIVE_TOKEN", "")
-    if not re.fullmatch(r"[0-9a-fA-F]{64}", token):
-        parser.error("Set the authorized staging token in IDX_API_FUNDAMENTALS_LIVE_TOKEN.")
     with tempfile.TemporaryDirectory(prefix="idx-private-preview-") as directory:
         site = Path(directory)
         subprocess.run([sys.executable, SCRIPTS / "dashboard-pages.py", site,
-                        "--live-fundamentals-preview"], check=True)
+                        "--loopback-api"], check=True)
         for asset in ("dashboard.css", "dashboard.js"):
             shutil.copyfile(PUBLIC / asset, site / asset)
         shutil.copytree(PUBLIC / "dashboard", site / "dashboard")
@@ -101,8 +95,7 @@ def main():
             subprocess.run([sys.executable, SCRIPTS / "issuer-catalog.py"], stdout=catalog, check=True)
         with ThreadingHTTPServer(("127.0.0.1", args.port),
                                  partial(PreviewHandler, directory=directory)) as server:
-            server.token = token
-            print(f"Private preview: http://127.0.0.1:{server.server_port}/stock.html", flush=True)
+            print(f"Local preview: http://127.0.0.1:{server.server_port}/stock.html", flush=True)
             try:
                 server.serve_forever()
             except KeyboardInterrupt:

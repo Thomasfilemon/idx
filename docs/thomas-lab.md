@@ -225,35 +225,59 @@ tests. Live feed access, public display, caching and redistribution must be
 cleared before replacing the curated snapshot with provider data. The CLI's
 existing provider and cache behavior is independent of this pilot.
 
-### Private provider-reported fundamentals preview
+### Public provider-reported fundamentals pilot
 
-The FY2025 historical snapshot remains the public feature. The optional
-`GET /api/fundamentals/live?symbol=BBCA` route reuses the upstream Rust
-fundamentals service and is not registered unless
-`IDX_API_FUNDAMENTALS_LIVE_TOKEN` is configured (64 hexadecimal characters).
-It admits one authenticated operation at a time, only for BBCA, BBRI, BMRI,
-TLKM and ASII. It uses the existing provider chain/cache and deadline.
-Keep this variable **unset in production** unless applicable data-use
-authorization and a suitable access-control design have been established.
-No permission for public redistribution is assumed.
+The FY2025 historical snapshot remains available alongside the provider-reported
+pilot. `GET /api/fundamentals/live?symbol=BBCA` reuses the upstream Rust
+fundamentals service. The route is off by default. Set
+`IDX_API_PUBLIC_FUNDAMENTALS_ENABLED=true` on the API service to enable it.
+Unset or `false` disables it and returns 404 `fundamentals_disabled` without
+calling the provider. Other values fail startup. This flag is server-side
+and independent of the public Pages production guard. Render environment
+changes can trigger a deploy or restart, so verify the active revision and
+response before assuming the switch has taken effect. Previously cached public
+responses may remain in HTTP caches for their remaining max-age.
 
-For authorized private staging evaluation, enter the staging token without
-putting it in shell history, then run the local preview:
+The Stock Explorer loads a report automatically for BBCA, BBRI, BMRI, TLKM
+and ASII when selected. Only these issuers can reach the upstream service.
+The panel contains a manual refresh/retry action. Chart controls do not
+reload the panel and the FY2025 snapshot remains independent.
 
-```sh
-read -rs IDX_API_FUNDAMENTALS_LIVE_TOKEN
-export IDX_API_FUNDAMENTALS_LIVE_TOKEN
-python3 web/scripts/dashboard-fundamentals-preview.py
-unset IDX_API_FUNDAMENTALS_LIVE_TOKEN
-```
+The route inherits existing API rate and concurrency limits. At most one
+upstream fundamentals operation runs at a time and an overlapping miss
+returns 503 `fundamentals_busy` without queueing. The handler uses the existing
+25-second provider deadline and returns 504 `timeout` if exceeded.
+Malformed requests and unsupported issuers return 400 with distinct error
+codes. A report with no usable pilot metric returns 503
+`fundamentals_unavailable`. Standard provider errors retain the existing API
+status mapping. The shared limiter returns 429 with its existing Retry-After
+value. Busy and provider failures have no guaranteed recovery time.
 
-Open the printed loopback URL. Use the explicit report loading button; changing
-ticker or refreshing the general dashboard never initiates a live report.
-The development helper binds to 127.0.0.1, keeps credentials server-side, refuses
-cross-origin requests and redirects, and forwards only the existing API paths
-to the fixed staging host. Do not publish, share or port-forward the preview.
-The default Pages generator omits the live panel and the production workflow
-checks that omission. The optional preview build is not a deployment artifact.
+A five-minute, process-local cache stores fresh, usable normalized reports.
+It is keyed by canonical ticker, bounded to the five issuers, and checked
+before the provider slot. It is lost when the process restarts. Upstream still
+controls its own raw cache and freshness. A warm fallback fixture made one
+backend request to Yahoo despite cached MSN payloads. Serving the normalized
+report within its TTL avoids that work. Hits set `cached: true` and
+`x-idx-fundamentals-cache: hit` while retaining the original retrieval time.
+Errors and stale upstream results are never stored in the normalized cache.
+
+Fresh, usable full or partial reports get a public HTTP max-age of at most
+300 seconds. Origin cache hits advertise only the remaining lifetime.
+Errors and stale replies use `no-store`, including shared middleware errors.
+Existing upstream stale fallback may be returned only when the original
+retrieval time is within 24 hours, with the upstream stale flag and timestamp
+preserved. Even a fresh HTTP response can contain values retrieved earlier by
+the upstream provider cache. `x-idx-upstream-attempts` counts backend GET/POST
+attempts during the request, including provider fallbacks and explicit
+retries. It excludes redirects and retries internal to the HTTP client.
+Requests rejected before provider work have zero attempts.
+
+Enable publicly only after the owner approves release and reviews applicable
+provider conditions. [Yahoo Finance data terms](https://in.help.yahoo.com/kb/SLN2310.html)
+and [MSN Money data notices](https://assets.msn.com/staticsb/statics/latest/finance/financedocs/en-US/indexR.html)
+are relevant to the upstream chain. Non-commercial use alone does not confirm
+permission to display, cache or redistribute this data.
 
 The panel shows eight provider-reported metrics, sources, retrieval time,
 cache/stale state, and reported periods and currencies when available.

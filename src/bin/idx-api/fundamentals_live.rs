@@ -1,64 +1,96 @@
-//! Private, opt-in feasibility experiment. The public FY2025 snapshot is independent.
+//! Public pilot fundamentals feed. The public FY2025 snapshot remains independent.
+
+use std::{
+    collections::HashMap,
+    env::VarError,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use axum::{
-    extract::{rejection::QueryRejection, Query, State},
-    http::{header, HeaderMap, HeaderValue, StatusCode},
+    extract::{rejection::QueryRejection, Query, Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
 use idx::{
-    http::count_request_attempts, model::Symbol, output::json::SCHEMA_FUNDAMENTALS, service,
+    http::count_request_attempts,
+    model::{Fundamentals, Symbol},
+    output::json::{Envelope, SCHEMA_FUNDAMENTALS},
+    service,
 };
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
-use super::{error, provider_error, public_envelope, timed_out, unavailable, AppState, TIMEOUT};
+use super::{error, provider_error, public_envelope, timed_out, AppState, TIMEOUT};
 
-const TOKEN_ENV: &str = "IDX_API_FUNDAMENTALS_LIVE_TOKEN";
+pub(super) const PATH: &str = "/api/fundamentals/live";
+pub(super) const ENABLED_ENV: &str = "IDX_API_PUBLIC_FUNDAMENTALS_ENABLED";
+const ATTEMPTS: &str = "x-idx-upstream-attempts";
+const CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_STALE_AGE: chrono::Duration = chrono::Duration::hours(24);
+
+pub(super) fn configured(value: Result<String, VarError>) -> anyhow::Result<bool> {
+    match value.as_deref() {
+        Err(VarError::NotPresent) => Ok(false),
+        Ok("true") => Ok(true),
+        Ok("false") => Ok(false),
+        _ => anyhow::bail!("{ENABLED_ENV} must be true or false"),
+    }
+}
+
 const PILOT: [&str; 5] = ["BBCA", "BBRI", "BMRI", "TLKM", "ASII"];
 
+type CachedReport = (Instant, Envelope<Fundamentals>);
+
 pub(super) struct Access {
-    digest: [u8; 32],
     slots: Semaphore,
+    reports: Mutex<HashMap<&'static str, CachedReport>>,
 }
 
 impl Access {
-    fn new(token: &str) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()),
-            "{TOKEN_ENV} must be a 64-character hex token"
-        );
-        Ok(Self {
-            digest: Sha256::digest(token.as_bytes()).into(),
+    pub(super) fn new() -> Self {
+        Self {
             slots: Semaphore::new(1),
-        })
-    }
-
-    pub(super) fn from_env() -> anyhow::Result<Option<Self>> {
-        match std::env::var(TOKEN_ENV) {
-            Ok(token) => Self::new(&token).map(Some),
-            Err(std::env::VarError::NotPresent) => Ok(None),
-            Err(_) => anyhow::bail!("Invalid {TOKEN_ENV}"),
+            reports: Mutex::new(HashMap::new()),
         }
     }
 
-    fn authorized(&self, headers: &HeaderMap) -> bool {
-        let Some(token) = headers
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-        else {
-            return false;
-        };
-        // Compare fixed-size digests without early-exit byte comparisons.
-        let actual = Sha256::digest(token.as_bytes());
-        self.digest
-            .iter()
-            .zip(actual.iter())
-            .fold(0u8, |diff, (a, b)| diff | (a ^ b))
-            == 0
+    fn cached(&self, ticker: &'static str, now: Instant) -> Option<Response> {
+        let mut reports = self.reports.lock().expect("fundamentals cache mutex");
+        let (saved_at, report) = reports.get(ticker)?;
+        let remaining = CACHE_TTL.saturating_sub(now.saturating_duration_since(*saved_at));
+        if remaining.is_zero() {
+            reports.remove(ticker);
+            return None;
+        }
+        let mut report = report.clone();
+        drop(reports);
+        report.cached = true;
+        let mut response = cacheable(report, remaining);
+        response
+            .headers_mut()
+            .insert("x-idx-fundamentals-cache", HeaderValue::from_static("hit"));
+        Some(response)
     }
+
+    fn remember(&self, ticker: &'static str, now: Instant, report: Envelope<Fundamentals>) {
+        self.reports
+            .lock()
+            .expect("fundamentals cache mutex")
+            .insert(ticker, (now, report));
+    }
+}
+
+fn cacheable(report: Envelope<Fundamentals>, remaining: Duration) -> Response {
+    let mut response = Json(report).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_str(&format!("public, max-age={}", remaining.as_secs()))
+            .expect("valid cache duration"),
+    );
+    response
 }
 
 #[derive(Deserialize)]
@@ -75,61 +107,125 @@ fn invalid() -> super::ApiError {
     )
 }
 
-fn private(response: impl IntoResponse) -> Response {
-    let mut response = response.into_response();
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
+// Outside the shared budget so its early rejections and method errors also
+// carry the route's policy. Fresh success is the only cache opt-in.
+pub(super) async fn cache_policy(req: Request, next: Next) -> Response {
+    let is_live = req.uri().path() == PATH;
+    let mut response = next.run(req).await;
+    if is_live {
+        let success = response.status() == StatusCode::OK;
+        let headers = response.headers_mut();
+        if !success || !headers.contains_key(header::CACHE_CONTROL) {
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        }
+        if !headers.contains_key(ATTEMPTS) {
+            headers.insert(ATTEMPTS, HeaderValue::from_static("0"));
+        }
+    }
     response
+}
+
+fn usable(data: &Fundamentals) -> bool {
+    let mixed_currency = matches!(
+        (&data.currency, &data.financial_currency),
+        (Some(trading), Some(financial)) if !trading.eq_ignore_ascii_case(financial)
+    );
+    [
+        data.valuation.market_cap,
+        data.per_share.eps_ttm,
+        data.valuation.pe_trailing,
+        data.profitability.roe_pct,
+        data.profitability.roa_pct,
+        data.dividend.yield_pct,
+        data.health.debt_to_equity,
+    ]
+    .into_iter()
+    .flatten()
+    .any(f64::is_finite)
+        || (!mixed_currency && data.valuation.price_to_book.is_some_and(f64::is_finite))
 }
 
 pub(super) async fn get(
     State(state): State<AppState>,
-    headers: HeaderMap,
     query: Result<Query<LiveQuery>, QueryRejection>,
 ) -> Response {
     let Some(access) = state.live_fundamentals.as_ref() else {
-        return private(StatusCode::NOT_FOUND);
+        return error(
+            StatusCode::NOT_FOUND,
+            "fundamentals_disabled",
+            "Public live fundamentals are disabled.",
+        )
+        .into_response();
     };
-    if !access.authorized(&headers) {
-        return private(error(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "Staging experiment requires authorization.",
-        ));
-    }
     let Ok(Query(query)) = query else {
-        return private(invalid());
+        return invalid().into_response();
     };
     let Ok(symbol) = Symbol::parse(&query.symbol) else {
-        return private(invalid());
+        return invalid().into_response();
     };
-    if symbol.is_index()
-        || !PILOT.contains(&symbol.as_str())
-        || !state.universe.iter().any(|issuer| issuer.symbol == symbol)
-    {
-        return private(invalid());
+    if symbol.is_index() {
+        return invalid().into_response();
+    }
+    let ticker = PILOT
+        .into_iter()
+        .find(|ticker| *ticker == symbol.as_str())
+        .filter(|_| state.universe.iter().any(|issuer| issuer.symbol == symbol));
+    let Some(ticker) = ticker else {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "fundamentals_unsupported",
+            "No live report is offered for this issuer.",
+        )
+        .into_response();
+    };
+    if let Some(response) = access.cached(ticker, Instant::now()) {
+        return response;
     }
     let Ok(_slot) = access.slots.try_acquire() else {
-        return private(unavailable());
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "fundamentals_busy",
+            "Another live fundamentals request is in progress.",
+        )
+        .into_response();
     };
+
+    // The request that just released the slot may have populated this ticker.
+    if let Some(response) = access.cached(ticker, Instant::now()) {
+        return response;
+    }
 
     let (result, attempts) = count_request_attempts(tokio::time::timeout(
         TIMEOUT,
         service::fundamentals(state.provider.as_ref(), &symbol),
     ))
     .await;
-    let response = match result {
-        Ok(Ok(data)) => private(Json(public_envelope(SCHEMA_FUNDAMENTALS, data))),
-        Ok(Err(err)) => private(provider_error(err)),
-        Err(_) => private(timed_out()),
+    let mut response = match result {
+        Ok(Ok(data))
+            if data.data.symbol == symbol
+                && usable(&data.data)
+                && (!data.stale || chrono::Utc::now() - data.fetched_at <= MAX_STALE_AGE) =>
+        {
+            let report = public_envelope(SCHEMA_FUNDAMENTALS, data);
+            if report.stale {
+                Json(report).into_response()
+            } else {
+                access.remember(ticker, Instant::now(), report.clone());
+                cacheable(report, CACHE_TTL)
+            }
+        }
+        Ok(Ok(_)) => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "fundamentals_unavailable",
+            "The provider has no usable live report.",
+        )
+        .into_response(),
+        Ok(Err(err)) => provider_error(err).into_response(),
+        Err(_) => timed_out().into_response(),
     };
-    let mut response = response;
-    response.headers_mut().insert(
-        "x-idx-upstream-attempts",
-        HeaderValue::from(attempts as u64),
-    );
+    response
+        .headers_mut()
+        .insert(ATTEMPTS, HeaderValue::from(attempts as u64));
     response
 }
 
@@ -153,19 +249,23 @@ mod tests {
     };
     use tower::ServiceExt;
 
-    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const LIVE: &str = "/api/fundamentals/live?symbol=BBCA";
 
     enum Mode {
         Complete,
         Partial,
         Failed,
+        FailOnce,
+        Empty,
+        ExpiredStale,
         Pending,
     }
 
     struct Fixture {
         calls: AtomicUsize,
         mode: Mode,
+        fetched_at: chrono::DateTime<chrono::Utc>,
+        started: tokio::sync::Notify,
     }
 
     #[async_trait::async_trait]
@@ -188,16 +288,21 @@ mod tests {
         }
 
         async fn fundamentals(&self, symbol: &Symbol) -> idx::Result<Sourced<Fundamentals>> {
-            self.calls.fetch_add(1, Ordering::Relaxed);
+            let call = self.calls.fetch_add(1, Ordering::Relaxed);
+            self.started.notify_one();
             if matches!(self.mode, Mode::Pending) {
                 return std::future::pending().await;
             }
-            if matches!(self.mode, Mode::Failed) {
+            if matches!(self.mode, Mode::Failed)
+                || (call == 0 && matches!(self.mode, Mode::FailOnce))
+            {
                 return Err(IdxError::Network("https://fixture/?token=private".into()));
             }
             let mut data = Fundamentals::empty(symbol.clone(), "fixture:summary");
             data.currency = Some("IDR".into());
-            data.valuation.market_cap = Some(1000.0);
+            if !matches!(self.mode, Mode::Empty) {
+                data.valuation.market_cap = Some(1000.0);
+            }
             if matches!(self.mode, Mode::Complete) {
                 data.financial_currency = Some("IDR".into());
                 data.per_share.eps_ttm = Some(10.0);
@@ -210,8 +315,8 @@ mod tests {
                 data.most_recent_quarter = Some("2026-09-30".parse().unwrap());
             }
             let mut sourced = Sourced::fresh(data, self.name());
-            sourced.fetched_at = "2026-12-20T01:02:03Z".parse().unwrap();
-            if matches!(self.mode, Mode::Partial) {
+            sourced.fetched_at = self.fetched_at;
+            if matches!(self.mode, Mode::Partial | Mode::ExpiredStale) {
                 sourced.cached = true;
                 sourced.stale = true;
                 sourced.stale_reason = Some(StaleReason::FetchFailed);
@@ -222,135 +327,328 @@ mod tests {
     }
 
     fn fixture(mode: Mode, access: Option<Arc<Access>>) -> (Arc<Fixture>, Router) {
+        let fetched_at = if matches!(mode, Mode::ExpiredStale) {
+            chrono::Utc::now() - MAX_STALE_AGE - chrono::Duration::seconds(5)
+        } else {
+            chrono::Utc::now()
+        };
         let provider = Arc::new(Fixture {
             calls: AtomicUsize::new(0),
             mode,
+            fetched_at,
+            started: tokio::sync::Notify::new(),
         });
         let app = router(
             provider.clone(),
-            vec![Issuer {
-                symbol: Symbol::parse("BBCA").unwrap(),
-                name: None,
-            }],
+            PILOT
+                .iter()
+                .map(|s| Issuer {
+                    symbol: Symbol::parse(s).unwrap(),
+                    name: None,
+                })
+                .collect(),
             vec![],
             access,
         );
         (provider, app)
     }
 
-    async fn request(app: Router, uri: &str, token: Option<&str>) -> Response {
-        let mut builder = Request::builder().uri(uri);
-        if let Some(token) = token {
-            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
-        }
-        app.oneshot(builder.body(Body::empty()).unwrap())
+    async fn request(app: Router, uri: &str) -> Response {
+        app.oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
             .await
             .unwrap()
+    }
+
+    fn expect_no_store(response: &Response) {
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     }
 
     async fn json(response: Response) -> Value {
         serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap()
     }
 
+    #[test]
+    fn flag_is_opt_in_and_rejects_invalid_values() {
+        assert!(!configured(Err(VarError::NotPresent)).unwrap());
+        assert!(!configured(Ok("false".into())).unwrap());
+        assert!(configured(Ok("true".into())).unwrap());
+        for value in ["", "TRUE", "yes", "1"] {
+            assert!(configured(Ok(value.into())).is_err());
+        }
+    }
+
     #[tokio::test]
-    async fn disabled_unauthorized_and_invalid_requests_never_fetch() {
+    async fn disabled_and_invalid_requests_never_fetch() {
         let (provider, app) = fixture(Mode::Complete, None);
+        let response = request(app, LIVE).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        expect_no_store(&response);
         assert_eq!(
-            request(app, LIVE, Some(TOKEN)).await.status(),
-            StatusCode::NOT_FOUND
+            json(response).await["error"]["code"],
+            "fundamentals_disabled"
         );
         assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
-        let (provider, app) = fixture(Mode::Complete, Some(Arc::new(Access::new(TOKEN).unwrap())));
-        for token in [None, Some("incorrect")] {
-            let response = request(app.clone(), LIVE, token).await;
-            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-            assert_eq!(
-                response.headers()[header::CACHE_CONTROL],
-                "private, no-store"
-            );
-        }
+
+        let (provider, app) = fixture(Mode::Complete, Some(Arc::new(Access::new())));
         for uri in [
-            "/api/fundamentals/live",
+            PATH,
             "/api/fundamentals/live?symbol=BBCA,BBRI",
             "/api/fundamentals/live?symbol=%5EJKSE",
             "/api/fundamentals/live?symbol=D05.SI",
             "/api/fundamentals/live?symbol=UNVR",
-            "/api/fundamentals/live?symbol=BBRI",
             "/api/fundamentals/live?symbol=BBCA&symbol=BBRI",
             "/api/fundamentals/live?symbol=BBCA&extra=1",
         ] {
-            assert_eq!(
-                request(app.clone(), uri, Some(TOKEN)).await.status(),
-                StatusCode::BAD_REQUEST
-            );
+            let response = request(app.clone(), uri).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            expect_no_store(&response);
         }
         assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn middleware_rate_and_query_errors_are_not_cacheable() {
+        let (provider, app) = fixture(Mode::Complete, Some(Arc::new(Access::new())));
+        let oversized = request(app.clone(), &format!("{PATH}?symbol={}", "A".repeat(2049))).await;
+        assert_eq!(oversized.status(), StatusCode::URI_TOO_LONG);
+        expect_no_store(&oversized);
+        for _ in 0..crate::REQUESTS_PER_MINUTE {
+            let response = request(app.clone(), PATH).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            expect_no_store(&response);
+        }
+        let response = request(app, LIVE).await;
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        expect_no_store(&response);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
+    }
+
+    fn upstream_fixture() -> (
+        Box<dyn Provider>,
+        Arc<idx::http::FixtureBackend>,
+        tempfile::TempDir,
+    ) {
+        use idx::{
+            cache::Cache,
+            http::{CacheMode, Fetcher, FixtureBackend},
+            providers::{self, ProviderKind},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(
+            FixtureBackend::new()
+                .route("fc.yahoo.com", 429, "")
+                .route(
+                    "csautosuggest",
+                    200,
+                    include_str!("../../../tests/fixtures/msn/autosuggest_bbca.json"),
+                )
+                .route(
+                    "Finance/Equities",
+                    200,
+                    include_str!("../../../tests/fixtures/msn/equities_bbca.json"),
+                )
+                .route(
+                    "Finance/Quotes",
+                    200,
+                    include_str!("../../../tests/fixtures/msn/quotes_bbca.json"),
+                ),
+        );
+        let fetcher = Arc::new(Fetcher::new(
+            backend.clone(),
+            Cache::new(dir.path()),
+            CacheMode::Normal,
+        ));
+        let provider = providers::build(ProviderKind::Auto, fetcher, Default::default()).unwrap();
+        (provider, backend, dir)
+    }
+
+    #[tokio::test]
+    async fn upstream_cache_reuses_msn_payload_but_retries_yahoo_on_warm_fallback() {
+        let (provider, backend, _dir) = upstream_fixture();
+        let symbol = Symbol::parse("BBCA").unwrap();
+        let cold = service::fundamentals(provider.as_ref(), &symbol)
+            .await
+            .unwrap();
+        assert!(usable(&cold.data));
+        assert_eq!(cold.provider, "msn");
+        let first = backend.call_count();
+        let warm = service::fundamentals(provider.as_ref(), &symbol)
+            .await
+            .unwrap();
+        assert!((warm.fetched_at - cold.fetched_at).num_seconds().abs() <= 1);
+        assert!(warm.cached);
+        assert_eq!(first, 4);
+        assert_eq!(backend.call_count() - first, 1);
+        assert_eq!(backend.calls_matching("fc.yahoo.com"), 2);
+        eprintln!(
+            "Fallback fixture: cold {first} backend calls, warm {}",
+            backend.call_count() - first
+        );
+    }
+
+    #[tokio::test]
+    async fn independent_origin_requests_reuse_normalized_fallback_without_backend_work() {
+        let (provider, backend, _dir) = upstream_fixture();
+        let access = Arc::new(Access::new());
+        let app = router(
+            Arc::from(provider),
+            vec![Issuer {
+                symbol: Symbol::parse("BBCA").unwrap(),
+                name: None,
+            }],
+            vec![],
+            Some(access.clone()),
+        );
+        let cold = request(app.clone(), LIVE).await;
+        assert_eq!(cold.status(), StatusCode::OK);
+        let cold = json(cold).await;
+        let first = backend.call_count();
+        assert_eq!(first, 4);
+        // Warm canonical aliases need neither the shared provider slot nor a
+        // new fallback, even when another ticker could be refreshing.
+        let slot = access.slots.try_acquire().unwrap();
+        let warm = request(app.clone(), "/api/fundamentals/live?symbol=bbca.jk").await;
+        assert_eq!(warm.status(), StatusCode::OK);
+        assert_eq!(warm.headers()["x-idx-fundamentals-cache"], "hit");
+        assert_eq!(warm.headers()[ATTEMPTS], "0");
+        let warm = json(warm).await;
+        assert_eq!(warm["data"], cold["data"]);
+        assert_eq!(warm["fetched_at"], cold["fetched_at"]);
+        assert_eq!(warm["cached"], true);
+        assert_eq!(backend.call_count(), first);
+        drop(slot);
+
+        // Advance the lookup clock without a real sleep.
+        let inserted = access.reports.lock().unwrap()["BBCA"].0;
+        assert!(access
+            .cached("BBCA", inserted + CACHE_TTL - Duration::from_secs(1))
+            .is_some());
+        assert!(access.cached("BBCA", inserted + CACHE_TTL).is_none());
+        let refreshed = request(app, LIVE).await;
+        assert_eq!(refreshed.status(), StatusCode::OK);
+        assert!(!refreshed.headers().contains_key("x-idx-fundamentals-cache"));
+        assert_eq!(backend.call_count() - first, 1);
+    }
+
+    #[tokio::test]
+    async fn cache_is_ticker_specific_and_stale_replies_are_not_reused() {
+        let (provider, app) = fixture(Mode::Complete, Some(Arc::new(Access::new())));
+        let bbca = request(app.clone(), LIVE).await;
+        assert_eq!(bbca.status(), StatusCode::OK);
+        let tlkm = request(app.clone(), "/api/fundamentals/live?symbol=TLKM").await;
+        assert_eq!(json(tlkm).await["data"]["symbol"], "TLKM");
+        let repeat = request(app, LIVE).await;
+        assert_eq!(repeat.headers()["x-idx-fundamentals-cache"], "hit");
+        assert_eq!(json(repeat).await["data"]["symbol"], "BBCA");
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 2);
+
+        let (provider, app) = fixture(Mode::Partial, Some(Arc::new(Access::new())));
+        for _ in 0..2 {
+            let response = request(app.clone(), LIVE).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            expect_no_store(&response);
+            assert_eq!(json(response).await["stale"], true);
+        }
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 2);
     }
 
     #[tokio::test]
     async fn full_and_partial_reports_match_shared_cli_service() {
         for mode in [Mode::Complete, Mode::Partial] {
-            let (provider, app) = fixture(mode, Some(Arc::new(Access::new(TOKEN).unwrap())));
-            let cli = service::fundamentals(provider.as_ref(), &Symbol::parse("BBCA").unwrap())
-                .await
-                .unwrap();
-            let mut expected =
-                serde_json::to_value(Envelope::from_sourced(SCHEMA_FUNDAMENTALS, cli)).unwrap();
-            if expected["stale"] == true {
-                expected["warnings"] =
-                    serde_json::json!(["Some provider data may be incomplete or stale."]);
-                assert!(expected["data"]["per_share"]["eps_ttm"].is_null());
-                assert_eq!(expected["stale_reason"], "fetch_failed");
+            let (provider, app) = fixture(mode, Some(Arc::new(Access::new())));
+            for ticker in PILOT {
+                let cli = service::fundamentals(provider.as_ref(), &Symbol::parse(ticker).unwrap())
+                    .await
+                    .unwrap();
+                let mut expected =
+                    serde_json::to_value(Envelope::from_sourced(SCHEMA_FUNDAMENTALS, cli)).unwrap();
+                let cache = if expected["stale"] == true {
+                    expected["warnings"] =
+                        serde_json::json!(["Some provider data may be incomplete or stale."]);
+                    assert!(expected["data"]["per_share"]["eps_ttm"].is_null());
+                    assert_eq!(expected["stale_reason"], "fetch_failed");
+                    "no-store"
+                } else {
+                    "public, max-age=300"
+                };
+                let uri = format!("{PATH}?symbol={}.jk", ticker.to_ascii_lowercase());
+                let response = request(app.clone(), &uri).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()[header::CACHE_CONTROL], cache);
+                assert_eq!(response.headers()[ATTEMPTS], "0");
+                assert_eq!(json(response).await, expected);
             }
-            let response = request(app, "/api/fundamentals/live?symbol=bbca.jk", Some(TOKEN)).await;
-            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(provider.calls.load(Ordering::Relaxed), 10);
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_and_expired_stale_reports_fail_closed() {
+        for mode in [Mode::Empty, Mode::ExpiredStale] {
+            let (_, app) = fixture(mode, Some(Arc::new(Access::new())));
+            let response = request(app, LIVE).await;
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            expect_no_store(&response);
             assert_eq!(
-                response.headers()[header::CACHE_CONTROL],
-                "private, no-store"
+                json(response).await["error"]["code"],
+                "fundamentals_unavailable"
             );
-            assert_eq!(response.headers()["x-idx-upstream-attempts"], "0");
-            assert_eq!(json(response).await, expected);
-            assert_eq!(provider.calls.load(Ordering::Relaxed), 2);
         }
     }
 
     #[tokio::test]
     async fn timed_out_request_releases_slot() {
-        let access = Arc::new(Access::new(TOKEN).unwrap());
+        let access = Arc::new(Access::new());
         let (provider, app) = fixture(Mode::Pending, Some(access.clone()));
-        let response = request(app, LIVE, Some(TOKEN)).await;
+        let response = request(app, LIVE).await;
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        expect_no_store(&response);
         assert_eq!(json(response).await["error"]["code"], "timeout");
         assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
         assert!(access.slots.try_acquire().is_ok());
     }
 
     #[tokio::test]
-    async fn failure_is_sanitized_and_single_slot_does_not_block_snapshot() {
-        let access = Arc::new(Access::new(TOKEN).unwrap());
-        let (provider, app) = fixture(Mode::Failed, Some(access.clone()));
-        let permit = access.slots.acquire().await.unwrap();
-        assert_eq!(
-            request(app.clone(), LIVE, Some(TOKEN)).await.status(),
-            StatusCode::SERVICE_UNAVAILABLE
+    async fn three_overlaps_are_bounded_and_cancellation_releases_slot() {
+        let access = Arc::new(Access::new());
+        let (provider, app) = fixture(Mode::Pending, Some(access.clone()));
+        let pending = tokio::spawn(request(app.clone(), LIVE));
+        provider.started.notified().await;
+        let (same, different, historical, health) = tokio::join!(
+            request(app.clone(), LIVE),
+            request(app.clone(), "/api/fundamentals/live?symbol=TLKM"),
+            request(app.clone(), "/api/fundamentals?symbol=BBCA"),
+            request(app, "/healthz"),
         );
-        assert_eq!(
-            request(app.clone(), "/api/fundamentals?symbol=BBCA", None)
-                .await
-                .status(),
-            StatusCode::OK
-        );
-        assert_eq!(
-            request(app.clone(), "/healthz", None).await.status(),
-            StatusCode::OK
-        );
-        assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
-        drop(permit);
-        let response = request(app, LIVE, Some(TOKEN)).await;
-        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
-        assert_eq!(response.headers()["x-idx-upstream-attempts"], "0");
-        let body = json(response).await;
-        assert_eq!(body["error"]["code"], "provider");
-        assert!(!body.to_string().contains("private"));
+        for response in [same, different] {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            expect_no_store(&response);
+            assert_eq!(json(response).await["error"]["code"], "fundamentals_busy");
+        }
+        assert_eq!(historical.status(), StatusCode::OK);
+        assert_eq!(health.status(), StatusCode::OK);
+        assert_eq!(provider.calls.load(Ordering::Relaxed), 1);
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+        assert!(access.slots.try_acquire().is_ok());
+    }
+
+    #[tokio::test]
+    async fn failures_are_sanitized_and_release_the_slot_for_retry() {
+        for (mode, retry_status) in [
+            (Mode::Failed, StatusCode::BAD_GATEWAY),
+            (Mode::FailOnce, StatusCode::OK),
+        ] {
+            let (provider, app) = fixture(mode, Some(Arc::new(Access::new())));
+            let response = request(app.clone(), LIVE).await;
+            assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+            expect_no_store(&response);
+            let body = json(response).await;
+            assert_eq!(body["error"]["code"], "provider");
+            assert!(!body.to_string().contains("private"));
+            assert_eq!(request(app, LIVE).await.status(), retry_status);
+            assert_eq!(provider.calls.load(Ordering::Relaxed), 2);
+        }
     }
 }

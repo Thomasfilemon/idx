@@ -654,15 +654,12 @@ fn router(
     origins: Vec<HeaderValue>,
     live_fundamentals: Option<Arc<fundamentals_live::Access>>,
 ) -> Router {
-    let mut routes = Router::new()
+    Router::new()
         .route("/api/quote", get(quote))
         .route("/api/market", get(market))
         .route("/api/history", get(history))
-        .route("/api/fundamentals", get(fundamentals::get));
-    if live_fundamentals.is_some() {
-        routes = routes.route("/api/fundamentals/live", get(fundamentals_live::get));
-    }
-    routes
+        .route("/api/fundamentals", get(fundamentals::get))
+        .route(fundamentals_live::PATH, get(fundamentals_live::get))
         .route_layer(middleware::from_fn_with_state(
             Arc::new(ApiBudget {
                 window: Mutex::new((Instant::now(), 0)),
@@ -670,6 +667,7 @@ fn router(
             }),
             limit_api,
         ))
+        .route_layer(middleware::from_fn(fundamentals_live::cache_policy))
         .route("/healthz", get(health))
         .with_state(AppState {
             provider,
@@ -758,7 +756,9 @@ async fn main() -> anyhow::Result<()> {
         Err(std::env::VarError::NotPresent) => vec![],
         Err(err) => return Err(err.into()),
     };
-    let live_fundamentals = fundamentals_live::Access::from_env()?.map(Arc::new);
+    let public_fundamentals =
+        fundamentals_live::configured(std::env::var(fundamentals_live::ENABLED_ENV))?;
+    let live_fundamentals = public_fundamentals.then(|| Arc::new(fundamentals_live::Access::new()));
     let context = build_context(&GlobalOpts {
         output: None,
         provider: None,
@@ -776,7 +776,7 @@ async fn main() -> anyhow::Result<()> {
     universe::extend_from_ownership(&mut universe, &context.settings.ownership_db);
     anyhow::ensure!(!universe.is_empty(), "IDX universe is empty");
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(address = %listener.local_addr()?, "idx-api listening");
+    tracing::info!(address = %listener.local_addr()?, public_fundamentals, "idx-api listening");
     axum::serve(
         listener,
         router(context.provider, universe, origins, live_fundamentals),

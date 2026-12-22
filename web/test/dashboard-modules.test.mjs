@@ -151,7 +151,7 @@ test("fundamentals cancel and ignore an earlier ticker response, keeping nulls a
 
 import { createLiveFundamentalsPanel } from "../public/dashboard/fundamentals-live.mjs";
 
-test("private report is explicit, pilot-only and clears late ticker responses", async () => {
+test("public report loads automatically, is pilot-only and clears late ticker responses", async () => {
   const nodes = new Map();
   const document = { getElementById(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -177,16 +177,22 @@ test("private report is explicit, pilot-only and clears late ticker responses", 
       sources: ["fixture:summary"], ...extra }
   });
   panel.update();
-  assert.equal(requests.length, 0);
-  const earlier = get("load").click();
-  assert.equal(requests[0].path, "/api/fundamentals/live?symbol=BBCA");
+  assert.equal(requests.length, 1);
+  const earlier = requests[0];
+  assert.equal(earlier.path, "/api/fundamentals/live?symbol=BBCA");
   symbol = "BBRI";
   panel.update();
-  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(earlier.signal.aborted, true);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].path, "/api/fundamentals/live?symbol=BBRI");
+  earlier.resolve(response("BBCA"));
+  await Promise.resolve();
+  await Promise.resolve();
   assert.equal(get("data").hidden, true);
-  const latest = get("load").click();
   requests[1].resolve(response("BBRI"));
-  await latest;
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(get("data").hidden, false);
   assert.equal(get("cap").textContent, "1.2 tn IDR");
   assert.equal(get("eps").textContent, "0");
   assert.equal(get("pb").textContent, "2.5×");
@@ -213,10 +219,29 @@ test("private report is explicit, pilot-only and clears late ticker responses", 
   await wrong;
   assert.match(get("status").textContent, /Refresh failed/);
   assert.equal(get("pb").textContent, "—");
+  const busy = get("load").click();
+  assert.match(get("status").textContent, /Loading/);
+  assert.doesNotMatch(get("status").textContent, /failed|busy/);
+  requests[4].reject(Object.assign(new Error("HTTP 503"), { status: 503, code: "fundamentals_busy" }));
+  await busy;
+  assert.match(get("status").textContent, /service is busy/);
+  assert.equal(get("load").disabled, false);
+  const timeout = get("load").click();
+  requests[5].reject(Object.assign(new Error("HTTP 504"), { status: 504 }));
+  await timeout;
+  assert.match(get("status").textContent, /timed out/);
+  const disabled = get("load").click();
+  requests[6].reject(Object.assign(new Error("HTTP 404"), { status: 404, code: "fundamentals_disabled" }));
+  await disabled;
+  assert.match(get("status").textContent, /currently disabled/);
+  assert.equal(get("data").hidden, true);
+  assert.equal(get("load").disabled, true);
+  await get("load").click();
+  assert.equal(requests.length, 7);
   symbol = "UNVR";
   panel.update();
   assert.equal(get("load").disabled, true);
   assert.equal(get("data").hidden, true);
   await get("load").click();
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 7);
 });
