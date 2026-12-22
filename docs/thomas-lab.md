@@ -229,15 +229,55 @@ existing provider and cache behavior is independent of this pilot.
 
 The FY2025 historical snapshot remains available alongside the provider-reported
 pilot. `GET /api/fundamentals/live?symbol=BBCA` reuses the upstream Rust
-fundamentals service and is registered for public API requests. It admits one
-operation at a time, only for BBCA, BBRI, BMRI, TLKM and ASII, and uses the
-existing provider chain/cache and deadline.
+fundamentals service. The route is off by default. Set
+`IDX_API_PUBLIC_FUNDAMENTALS_ENABLED=true` on the API service to enable it.
+Unset or `false` disables it and returns 404 `fundamentals_disabled` without
+calling the provider. Other values fail startup. This flag is server-side
+and independent of the public Pages production guard. Render environment
+changes can trigger a deploy or restart, so verify the active revision and
+response before assuming the switch has taken effect. Previously cached public
+responses may remain in HTTP caches for their remaining max-age.
 
-The Stock Explorer displays the live panel on opening and loads it automatically
-for a pilot ticker. Changing ticker loads the selected issuer automatically;
-the report button is retained for manual refresh. Public responses use cache
-headers appropriate to the provider report and must only be enabled when the
-provider data-use authorization permits public redistribution.
+The Stock Explorer loads a report automatically for BBCA, BBRI, BMRI, TLKM
+and ASII when selected. Only these issuers can reach the upstream service.
+The panel contains a manual refresh/retry action. Chart controls do not
+reload the panel and the FY2025 snapshot remains independent.
+
+The route inherits existing API rate and concurrency limits. At most one
+upstream fundamentals operation runs at a time and an overlapping miss
+returns 503 `fundamentals_busy` without queueing. The handler uses the existing
+25-second provider deadline and returns 504 `timeout` if exceeded.
+Malformed requests and unsupported issuers return 400 with distinct error
+codes. A report with no usable pilot metric returns 503
+`fundamentals_unavailable`. Standard provider errors retain the existing API
+status mapping. The shared limiter returns 429 with its existing Retry-After
+value. Busy and provider failures have no guaranteed recovery time.
+
+A five-minute, process-local cache stores fresh, usable normalized reports.
+It is keyed by canonical ticker, bounded to the five issuers, and checked
+before the provider slot. It is lost when the process restarts. Upstream still
+controls its own raw cache and freshness. A warm fallback fixture made one
+backend request to Yahoo despite cached MSN payloads. Serving the normalized
+report within its TTL avoids that work. Hits set `cached: true` and
+`x-idx-fundamentals-cache: hit` while retaining the original retrieval time.
+Errors and stale upstream results are never stored in the normalized cache.
+
+Fresh, usable full or partial reports get a public HTTP max-age of at most
+300 seconds. Origin cache hits advertise only the remaining lifetime.
+Errors and stale replies use `no-store`, including shared middleware errors.
+Existing upstream stale fallback may be returned only when the original
+retrieval time is within 24 hours, with the upstream stale flag and timestamp
+preserved. Even a fresh HTTP response can contain values retrieved earlier by
+the upstream provider cache. `x-idx-upstream-attempts` counts backend GET/POST
+attempts during the request, including provider fallbacks and explicit
+retries. It excludes redirects and retries internal to the HTTP client.
+Requests rejected before provider work have zero attempts.
+
+Enable publicly only after the owner approves release and reviews applicable
+provider conditions. [Yahoo Finance data terms](https://in.help.yahoo.com/kb/SLN2310.html)
+and [MSN Money data notices](https://assets.msn.com/staticsb/statics/latest/finance/financedocs/en-US/indexR.html)
+are relevant to the upstream chain. Non-commercial use alone does not confirm
+permission to display, cache or redistribute this data.
 
 The panel shows eight provider-reported metrics, sources, retrieval time,
 cache/stale state, and reported periods and currencies when available.

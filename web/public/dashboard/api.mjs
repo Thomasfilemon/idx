@@ -8,7 +8,16 @@ export function createApi(document, fetchImpl) {
     else signal?.addEventListener("abort", abort, { once: true });
     try {
       const response = await fetchImpl(base + path, { signal: timeout.signal, headers: { Accept: "application/json" } });
-      if (!response.ok) throw Object.assign(Error("HTTP " + response.status), { status: response.status });
+      if (!response.ok) {
+        const failure = Object.assign(Error("HTTP " + response.status), { status: response.status });
+        try {
+          const body = await response.json();
+          if (typeof body?.error?.code === "string") failure.code = body.error.code;
+        } catch {
+          // A gateway or an older API may return a non-JSON error.
+        }
+        throw failure;
+      }
       const body = await response.json();
       if (body?.error) throw Error(body.error.message || "API error");
       return body;

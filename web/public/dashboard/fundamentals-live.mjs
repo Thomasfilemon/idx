@@ -14,26 +14,43 @@ export function createLiveFundamentalsPanel({ document, api, formatting, tr, sel
 
   function render() {
     const meta = panel.meta;
-    const data = meta?.data;
+    const error = panel.error;
+    const disabled = error?.code === "fundamentals_disabled"
+      || (error?.status === 404 && !error.code);
+    const data = disabled ? null : meta?.data;
     const eligible = PILOT.has(symbol);
     $("").hidden = false;
     $("").setAttribute("aria-busy", String(panel.loading));
-    $("load").disabled = !eligible || panel.loading;
+    $("load").disabled = !eligible || disabled || panel.loading;
     $("load").textContent = panel.loading ? tr("Memuat…", "Loading…")
-      : meta ? tr("Perbarui laporan", "Refresh report")
-      : panel.error ? tr("Coba lagi", "Retry") : tr("Muat laporan penyedia", "Load provider report");
+      : error && !disabled ? tr("Coba lagi", "Retry")
+      : data ? tr("Perbarui laporan", "Refresh report") : tr("Muat laporan penyedia", "Load provider report");
     $("data").hidden = !data;
     const messages = [];
     if (!eligible) messages.push(tr("Laporan penyedia belum tersedia untuk emiten ini.", "Provider reports are not available for this issuer."));
     else if (panel.loading) messages.push(tr("Memuat laporan penyedia…", "Loading provider report…"));
-    else if (panel.error) messages.push(data
-      ? tr("Pembaruan gagal. Menampilkan laporan sebelumnya.", "Refresh failed. Showing the previous report.")
-      : tr("Laporan penyedia tidak dapat dimuat.", "Provider report could not be loaded."));
-    if (meta?.stale) messages.push(tr("Data tersimpan mungkin usang.", "Cached data may be stale."));
-    else if (meta?.cached) messages.push(tr("Data dari cache.", "Served from cache."));
-    if (meta?.warnings?.length) messages.push(tr("Penyedia melaporkan keterbatasan data.", "The provider reported data limitations."));
-    $("status").textContent = messages.join(" ");
-    if (!data) return;
+    else if (disabled) messages.push(tr("Laporan fundamental live belum diaktifkan.", "Live fundamentals are currently disabled."));
+    else if (error) {
+      if (error.code === "fundamentals_busy" || error.status === 429) {
+        messages.push(tr("Layanan sedang sibuk. Coba lagi nanti.", "The service is busy. Try again later."));
+      } else if (error.status === 504 || error.name === "AbortError") {
+        messages.push(tr("Waktu tunggu laporan habis. Coba lagi nanti.", "The report timed out. Try again later."));
+      } else if (["fundamentals_unavailable", "fundamentals_unsupported", "not_found"].includes(error.code)) {
+        messages.push(tr("Penyedia belum memiliki laporan yang dapat ditampilkan.", "The provider has no usable report right now."));
+      } else {
+        messages.push(data ? tr("Pembaruan gagal.", "Refresh failed.") : tr("Laporan penyedia tidak dapat dimuat.", "Provider report could not be loaded."));
+      }
+      if (data) messages.push(tr("Menampilkan laporan sebelumnya.", "Showing the previous report."));
+    }
+    if (data && !panel.loading) {
+      if (meta.stale) messages.push(tr("Data tersimpan mungkin usang.", "Cached data may be stale."));
+      else if (meta.cached) messages.push(tr("Data dari cache.", "Served from cache."));
+      if (meta.warnings?.length) messages.push(tr("Penyedia melaporkan keterbatasan data.", "The provider reported data limitations."));
+    }
+    if (!data) {
+      $("status").textContent = messages.join(" ");
+      return;
+    }
 
     const trading = currency(data.currency);
     const statements = currency(data.financial_currency);
@@ -49,6 +66,11 @@ export function createLiveFundamentalsPanel({ document, api, formatting, tr, sel
     $("roa").textContent = quantity(data.profitability?.roa_pct, "%");
     $("yield").textContent = quantity(data.dividend?.yield_pct, "%");
     $("de").textContent = quantity(data.health?.debt_to_equity, "×");
+    if (!panel.loading && !error
+      && ["cap", "eps", "pe", "pb", "roe", "roa", "yield", "de"].some(key => $(key).textContent === "—")) {
+      messages.push(tr("Sebagian metrik tidak tersedia.", "Some metrics are unavailable."));
+    }
+    $("status").textContent = messages.join(" ");
     $("currencies").textContent = tr("Mata uang perdagangan", "Trading currency") + ": " + (trading || unknown())
       + " · " + tr("Mata uang laporan keuangan", "Financial statement currency") + ": " + (statements || unknown());
     const period = value => calendarDay(value) !== null ? value : unknown();
@@ -78,7 +100,7 @@ export function createLiveFundamentalsPanel({ document, api, formatting, tr, sel
   }
 
   function load() {
-    if (!PILOT.has(symbol) || panel.loading) return;
+    if ($("load").disabled) return;
     const requested = symbol;
     return loadPanel(api, panel, "/api/fundamentals/live?symbol=" + encodeURIComponent(requested), SCHEMA,
       data => data?.symbol === requested, () => {}, render);
