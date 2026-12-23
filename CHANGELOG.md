@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Wake the Render data service automatically with a shared dashboard health
+  check, bounded startup recovery, and bilingual status and retry.
+
 - idx.co.id's Cloudflare challenge no longer fails a command at the first
   try: a challenged request is asked again for up to 30 s, a refusal serves
   the cached copy marked stale, an empty cached day no longer passes for a

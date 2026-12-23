@@ -1,5 +1,6 @@
 import { ensureEnvelope } from "./api.mjs";
 import { validHistory, completeOhlc, historyGeometry, historyPosition, historicalRecords } from "./history-data.mjs";
+import { BackendStartupError } from "./readiness.mjs";
 
 const RECORDS_PER_PAGE = 7;
 
@@ -325,8 +326,12 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
         + (stale ? tr(" · Data lama dari provider", " · Stale provider data") : cached ? tr(" · Respons dari cache", " · Cached response") : "")
         + (warnings?.length ? tr(" · Dapat berisi data tidak lengkap", " · Data may be incomplete") : "")
         + (fetched_at ? tr(" · Diambil ", " · Fetched ") + date(fetched_at) : ""));
-    } catch {
+    } catch (error) {
       if (historyRequest !== request) return;
+      if (error instanceof BackendStartupError) {
+        setLocalizedMessage(status, () => "");
+        return;
+      }
       setLocalizedMessage(status, () => tr("Histori ", "History for ") + symbol + tr(" belum dapat dimuat.", " could not be loaded."));
       $("history-retry").hidden = false;
     } finally {

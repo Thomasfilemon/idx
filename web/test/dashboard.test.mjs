@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { initDashboard } from "../public/dashboard/app.mjs";
 
-function setup({ fail = false, invalid = false, fetchOverride, marketData = {}, marketMeta = {} } = {}) {
+function setup({ fail = false, invalid = false, fetchOverride, marketData = {}, marketMeta = {}, page } = {}) {
   const elements = new Map(), calls = [];
   let created = 0;
   const element = () => ({
@@ -16,6 +16,8 @@ function setup({ fail = false, invalid = false, fetchOverride, marketData = {}, 
 
   });
   const document = {
+    body: page ? { dataset: { page } } : undefined,
+    defaultView: page === "landing" ? { location: { hash: "" }, addEventListener() {} } : undefined,
     querySelector: () => ({ content: "https://api.example.test/" }),
     createElement: () => { created++; return element(); },
     getElementById(id) {
@@ -30,6 +32,7 @@ function setup({ fail = false, invalid = false, fetchOverride, marketData = {}, 
       calls.push(url);
       const override = fetchOverride?.(url);
       if (override) return override;
+      if (url.endsWith("/healthz")) return Response.json({ ok: true, service: "idx-api" });
       if (fail) return { ok: false, status: 503 };
       return { ok: true, async json() {
         if (url.endsWith("/market")) return {
@@ -49,10 +52,34 @@ function setup({ fail = false, invalid = false, fetchOverride, marketData = {}, 
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test("landing wakes the API without fetching market data", async () => {
+  const { calls } = setup({ page: "landing" });
+  await tick();
+  assert.deepEqual(calls, ["https://api.example.test/healthz"]);
+});
+
+test("shared readiness failure exposes a connection retry that reloads data", async () => {
+  let probes = 0;
+  const { elements, calls } = setup({ fetchOverride: url =>
+    url.endsWith("/healthz") && ++probes === 1 && new Response(null, { status: 404 }),
+  });
+  await tick();
+  assert.equal(elements.get("backend-retry").hidden, false);
+  assert.match(elements.get("backend-startup-title").textContent, /Layanan data belum tersedia/);
+  assert.deepEqual(calls, ["https://api.example.test/healthz"]);
+  elements.get("backend-retry").click();
+  await tick();
+  assert.equal(probes, 2);
+  assert.equal(elements.get("backend-retry").hidden, true);
+  assert.equal(elements.get("ihsg").textContent, "7.000");
+  assert.equal(elements.get("detail-price").textContent, "Rp123");
+});
+
 test("live API loads automatically, no demo mode, stale metadata is visible", async () => {
   const { elements, calls } = setup();
   await tick();
   assert.deepEqual(calls, [
+    "https://api.example.test/healthz",
     "https://api.example.test/api/market",
     "https://api.example.test/api/quote?symbols=BBCA%2CBBRI%2CTLKM",
   ]);
@@ -201,7 +228,7 @@ test("invalid ticker feedback is attached to its field and triggers no API reque
   elements.get("add-stock").submit({ preventDefault() {} });
   assert.equal(input.attributes["aria-invalid"], "true");
   assert.match(elements.get("symbol-feedback").textContent, /ticker IDX yang valid/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   input.input();
   assert.equal(input.attributes["aria-invalid"], undefined);
 });
@@ -254,10 +281,10 @@ test("issuer discovery searches by name or ticker and fetches quotes only on add
   await form.submit({ preventDefault() {} });
   const results = elements.get("issuer-results");
   assert.equal(results.children[0].textContent, "ASII · ASTRA INTERNATIONAL Tbk");
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   results.children[0].click();
   assert.equal(elements.get("symbol").value, "ASII");
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   elements.get("add-stock").submit({ preventDefault() {} });
   await tick();
   assert.match(calls.at(-1), /%2CASII$/);
@@ -308,7 +335,7 @@ test("history loads on demand and only displays points for the latest requested 
     return url.endsWith("range=1mo") ? pending : history("3y", [point]);
   } });
   await tick();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   const panel = elements.get("history-panel"), range = elements.get("history-range");
   panel.open = true;
   range.value = "1mo";
@@ -358,11 +385,11 @@ test("language switch relabels loaded market data and errors without new provide
   assert.equal(elements.get("detail-title").textContent, "BBCA · Stock details");
   assert.equal(elements.get("refresh-label").textContent, "Refresh data");
   assert.match(elements.get("notice").textContent, /Response received.*WIB/);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   language.change({ target: { value: "id" } });
   assert.match(elements.get("market-notice").textContent, /Format respons API tidak sesuai/);
   assert.equal(elements.get("detail-title").textContent, "BBCA · Detail saham");
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test("history rejects invalid calendar dates and labels unknown currency without rupiah", async () => {
@@ -402,7 +429,7 @@ test("filter and sort rerender only the watchlist, without rebuilding market lis
   assert.equal(created() - nodes, 7);
   elements.get("explorer-sort").change({ target: { value: "volume" } });
   assert.deepEqual(keys.map(key => elements.get(key).replacements), marketCounts);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
 });
 
 test("712-record history builds no table nodes until expanded and only rebuilds on data or locale change", async () => {
@@ -435,8 +462,8 @@ test("712-record history builds no table nodes until expanded and only rebuilds 
   details.open = true;
   details.toggle();
   assert.equal(created() - before, 3560);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
   elements.get("dashboard-language").change({ target: { value: "en" } });
   assert.equal(table.children[0].children[3].textContent, "1,000");
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 4);
 });
