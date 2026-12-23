@@ -15,7 +15,7 @@ SCRIPTS = Path(__file__).resolve().parent
 PUBLIC = SCRIPTS.parent / "public"
 STAGING = "https://thomas-idx-screener-staging.onrender.com"
 LIVE = "/api/fundamentals/live"
-API_PATHS = {LIVE, "/api/fundamentals", "/api/history", "/api/quote", "/api/market"}
+API_PATHS = {LIVE, "/api/fundamentals", "/api/history", "/api/quote", "/api/market", "/healthz"}
 PILOT = {"BBCA", "BBRI", "BMRI", "TLKM", "ASII"}
 MAX_BODY = 4 * 1024 * 1024
 

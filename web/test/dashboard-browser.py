@@ -62,7 +62,9 @@ def smoke(browser, name, width, screenshots):
         nonlocal market_requests, quote_requests
         url = route.request.url
         cors = {"Access-Control-Allow-Origin": SITE}
-        if url == f"{API}/api/market":
+        if url == f"{API}/healthz":
+            route.fulfill(json={"ok": True, "service": "idx-api"}, headers=cors)
+        elif url == f"{API}/api/market":
             market_requests += 1
             route.fulfill(json=MARKET, headers=cors)
         elif url.startswith(f"{API}/api/quote?"):
@@ -475,6 +477,7 @@ def preview_smoke(browser, width, screenshots, preview):
     page = browser.new_page(viewport={"width": width, "height": 900},
                             has_touch=width < 620, is_mobile=width < 620)
     live_requests = []
+    health_requests = []
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -485,7 +488,14 @@ def preview_smoke(browser, width, screenshots, preview):
             return
         path = parts.path
         symbol = parse_qs(parts.query).get("symbol", ["BBCA"])[0]
-        if path == "/api/fundamentals/live":
+        if path == "/healthz":
+            health_requests.append(path)
+            if len(health_requests) == 1:
+                route.fulfill(status=503, headers={"Retry-After": "2"})
+            else:
+                route.fulfill(json={"ok": True, "service": "idx-api"})
+        elif path == "/api/fundamentals/live":
+            assert len(health_requests) == 2
             live_requests.append(symbol)
             route.fulfill(json={"schema": "idx.fundamentals.v1", **OPTIONS,
                 "cached": True, "stale": True,
@@ -519,12 +529,18 @@ def preview_smoke(browser, width, screenshots, preview):
 
     page.route("**/*", serve)
     page.goto(site + "/stock.html?symbol=BBCA")
+    expect(page.locator("#backend-startup-title")).to_have_text("Starting data service…")
+    page.locator("#dashboard-language").select_option("id")
+    expect(page.locator("#backend-startup-title")).to_have_text("Menyiapkan layanan data…")
+    expect(page.locator("#backend-startup-title")).to_be_empty()
+    page.locator("#dashboard-language").select_option("en")
     panel = page.locator("#live-fundamentals")
     button = page.locator("#live-fundamentals-load")
     expect(panel).to_be_visible()
     expect(page.locator("#fundamentals-data")).to_be_visible()
     expect(button).to_have_text("Refresh report")
     assert live_requests == ["BBCA"]
+    assert len(health_requests) == 2
     expect(page.locator("#live-fundamentals-cap")).to_have_text("1.23 tn IDR")
     expect(page.locator("#live-fundamentals-yield")).to_have_text("0%")
     expect(page.locator("#live-fundamentals-period")).to_contain_text("Not reported")

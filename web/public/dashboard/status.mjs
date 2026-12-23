@@ -1,6 +1,6 @@
 export function createPanelStatus({ tr, date }) {
   function panelError(error) {
-    if (error.name === "AbortError") return tr("request timeout (55 detik)", "Request timed out (55 seconds)");
+    if (error.name === "AbortError") return tr("Waktu tunggu permintaan habis", "Request timed out");
     if (error.cause?.schema) {
       return tr("Format respons API tidak sesuai (", "Unexpected API response format (") + error.cause.schema + ")";
     }
@@ -8,7 +8,7 @@ export function createPanelStatus({ tr, date }) {
     return tr("API tidak dapat dihubungi atau memberi respons yang tidak valid", "The API could not be reached or returned an invalid response");
   }
   function metaState(panel) {
-    if (panel.loading) return panel.meta ? tr("Memperbarui data…", "Updating data…") : tr("Menghubungkan ke API… Server dapat memerlukan waktu untuk aktif.", "Connecting to the API… The server may need time to start.");
+    if (panel.loading) return panel.meta ? tr("Memperbarui data…", "Updating data…") : tr("Memuat data…", "Loading data…");
     if (panel.error) {
       const message = tr("Gagal memuat data: ", "Could not load data: ") + panelError(panel.error) + ".";
       return panel.meta ? message + tr(" Menampilkan data terakhir yang berhasil diambil pada ", " Showing the last data received at ") + date(panel.meta.fetched_at) + "." : message;

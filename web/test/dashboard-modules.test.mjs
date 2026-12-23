@@ -60,9 +60,7 @@ test("API transport forwards cancellation, including a request aborted before st
   const controller = new AbortController();
   controller.abort();
   const api = createApi({ querySelector: () => ({ content: "https://example.test/" }) }, async (url, { signal }) => {
-    assert.equal(url, "https://example.test/api/market");
-    assert.equal(signal.aborted, true);
-    throw signal.reason;
+    assert.fail("Unexpected fetch for cancelled request: " + url);
   });
   await assert.rejects(api.get("/api/market", controller.signal), { name: "AbortError" });
   assert.throws(() => ensureEnvelope({ schema: "wrong" }, "idx.market.v1", () => true), /Schema mismatch/);

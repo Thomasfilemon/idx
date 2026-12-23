@@ -93,7 +93,6 @@ API deadline, in addition to the existing network timeout. The single instance s
 Exhaustion returns 429 with Retry-After. Up to 12 API calls are admitted at once,
 including market waiters. History allows two concurrent provider calls.
 Query strings longer than 2048 bytes receive 414. Health is independent of these budgets.
-The browser deadline is 90 seconds to accommodate a sleeping free instance.
 Use HTTPS and set
 `IDX_API_CORS_ORIGINS=https://thomasfilemon.github.io` for Pages.
 
@@ -105,6 +104,22 @@ origin of the independently hosted API. An empty value retains relative
 `/idx/market.html`, and the watchlist and history at
 `/idx/stock.html?symbol=BBCA&range=1mo`. The combined view remains available
 at `/idx/dashboard.html`; the old landing dashboard fragment opens that view.
+On entry, each page shares one readiness check against `GET /healthz`. The
+landing page only wakes the service. Data pages wait for `ok: true` and
+`service: "idx-api"` before requesting market data. The loading notice appears
+after a short delay so quick warm responses do not flash it. Navigation and
+the local issuer catalog remain available while the API starts.
+
+Startup has a 90-second deadline, with at most 40 seconds per probe. Render
+documents roughly a minute for Free spin-up. Transient health gateway and
+network failures use delays that grow from one to twelve seconds. A readable
+`Retry-After` can extend the next delay. Invalid health responses end the check.
+At the deadline the page shows a connection retry that starts a new attempt.
+Navigating away cancels the shared check. Changing tickers cancels only the old
+panel requests. Health checks do not run in the background. After readiness,
+endpoint requests keep their existing 90-second timeout and provider-specific
+handling.
+
 Stock Explorer loads the selected stock’s chart on entry and updates it on selection. The combined dashboard loads history when expanded. Candlestick is the default for complete
 OHLC, and Line uses raw provider closes. The time axis spaces reported sessions
 in order. The volume overlay uses shares. Crosshair, pan, pinch/wheel zoom,
