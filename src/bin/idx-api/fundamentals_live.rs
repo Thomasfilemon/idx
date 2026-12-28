@@ -1,4 +1,4 @@
-//! Public pilot fundamentals feed. The public FY2025 snapshot remains independent.
+//! On-demand public fundamentals for IDX equities. The FY2025 snapshot is independent.
 
 use std::{
     collections::HashMap,
@@ -29,6 +29,7 @@ pub(super) const PATH: &str = "/api/fundamentals/live";
 pub(super) const ENABLED_ENV: &str = "IDX_API_PUBLIC_FUNDAMENTALS_ENABLED";
 const ATTEMPTS: &str = "x-idx-upstream-attempts";
 const CACHE_TTL: Duration = Duration::from_secs(300);
+const CACHE_CAPACITY: usize = 128;
 const MAX_STALE_AGE: chrono::Duration = chrono::Duration::hours(24);
 
 pub(super) fn configured(value: Result<String, VarError>) -> anyhow::Result<bool> {
@@ -40,13 +41,11 @@ pub(super) fn configured(value: Result<String, VarError>) -> anyhow::Result<bool
     }
 }
 
-const PILOT: [&str; 5] = ["BBCA", "BBRI", "BMRI", "TLKM", "ASII"];
-
 type CachedReport = (Instant, Envelope<Fundamentals>);
 
 pub(super) struct Access {
     slots: Semaphore,
-    reports: Mutex<HashMap<&'static str, CachedReport>>,
+    reports: Mutex<HashMap<Symbol, CachedReport>>,
 }
 
 impl Access {
@@ -57,7 +56,7 @@ impl Access {
         }
     }
 
-    fn cached(&self, ticker: &'static str, now: Instant) -> Option<Response> {
+    fn cached(&self, ticker: &Symbol, now: Instant) -> Option<Response> {
         let mut reports = self.reports.lock().expect("fundamentals cache mutex");
         let (saved_at, report) = reports.get(ticker)?;
         let remaining = CACHE_TTL.saturating_sub(now.saturating_duration_since(*saved_at));
@@ -75,11 +74,21 @@ impl Access {
         Some(response)
     }
 
-    fn remember(&self, ticker: &'static str, now: Instant, report: Envelope<Fundamentals>) {
-        self.reports
-            .lock()
-            .expect("fundamentals cache mutex")
-            .insert(ticker, (now, report));
+    fn remember(&self, now: Instant, report: Envelope<Fundamentals>) {
+        let ticker = report.data.symbol.clone();
+        let mut reports = self.reports.lock().expect("fundamentals cache mutex");
+        if reports.len() == CACHE_CAPACITY && !reports.contains_key(&ticker) {
+            reports.retain(|_, (saved_at, _)| now.saturating_duration_since(*saved_at) < CACHE_TTL);
+            if reports.len() == CACHE_CAPACITY {
+                let oldest = reports
+                    .iter()
+                    .min_by_key(|(symbol, (saved_at, _))| (*saved_at, *symbol))
+                    .map(|(symbol, _)| symbol.clone())
+                    .expect("a full fundamentals cache has entries");
+                reports.remove(&oldest);
+            }
+        }
+        reports.insert(ticker, (now, report));
     }
 }
 
@@ -103,7 +112,7 @@ fn invalid() -> super::ApiError {
     error(
         StatusCode::BAD_REQUEST,
         "invalid_fundamentals_query",
-        "Supply one supported IDX pilot equity symbol.",
+        "Supply one IDX equity symbol.",
     )
 }
 
@@ -166,19 +175,19 @@ pub(super) async fn get(
     if symbol.is_index() {
         return invalid().into_response();
     }
-    let ticker = PILOT
-        .into_iter()
-        .find(|ticker| *ticker == symbol.as_str())
-        .filter(|_| state.universe.iter().any(|issuer| issuer.symbol == symbol));
-    let Some(ticker) = ticker else {
+    // The issuer universe is the authoritative list. Also reject derivative
+    // codes (e.g. rights or warrants) even if a custom universe includes them.
+    if !symbol.as_str().bytes().all(|b| b.is_ascii_uppercase())
+        || !state.universe.iter().any(|issuer| issuer.symbol == symbol)
+    {
         return error(
             StatusCode::BAD_REQUEST,
             "fundamentals_unsupported",
-            "No live report is offered for this issuer.",
+            "The symbol is not an equity in the IDX issuer universe.",
         )
         .into_response();
-    };
-    if let Some(response) = access.cached(ticker, Instant::now()) {
+    }
+    if let Some(response) = access.cached(&symbol, Instant::now()) {
         return response;
     }
     let Ok(_slot) = access.slots.try_acquire() else {
@@ -191,7 +200,7 @@ pub(super) async fn get(
     };
 
     // The request that just released the slot may have populated this ticker.
-    if let Some(response) = access.cached(ticker, Instant::now()) {
+    if let Some(response) = access.cached(&symbol, Instant::now()) {
         return response;
     }
 
@@ -210,7 +219,7 @@ pub(super) async fn get(
             if report.stale {
                 Json(report).into_response()
             } else {
-                access.remember(ticker, Instant::now(), report.clone());
+                access.remember(Instant::now(), report.clone());
                 cacheable(report, CACHE_TTL)
             }
         }
@@ -250,6 +259,7 @@ mod tests {
     use tower::ServiceExt;
 
     const LIVE: &str = "/api/fundamentals/live?symbol=BBCA";
+    const REGRESSION: [&str; 7] = ["BBCA", "BBRI", "BMRI", "TLKM", "ASII", "PWON", "SIDO"];
 
     enum Mode {
         Complete,
@@ -338,18 +348,12 @@ mod tests {
             fetched_at,
             started: tokio::sync::Notify::new(),
         });
-        let app = router(
-            provider.clone(),
-            PILOT
-                .iter()
-                .map(|s| Issuer {
-                    symbol: Symbol::parse(s).unwrap(),
-                    name: None,
-                })
-                .collect(),
-            vec![],
-            access,
-        );
+        let mut universe = idx::universe::load(None).unwrap();
+        universe.push(Issuer {
+            symbol: Symbol::parse("BBCA-W").unwrap(),
+            name: None,
+        });
+        let app = router(provider.clone(), universe, vec![], access);
         (provider, app)
     }
 
@@ -390,18 +394,50 @@ mod tests {
         assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
 
         let (provider, app) = fixture(Mode::Complete, Some(Arc::new(Access::new())));
-        for uri in [
-            PATH,
-            "/api/fundamentals/live?symbol=BBCA,BBRI",
-            "/api/fundamentals/live?symbol=%5EJKSE",
-            "/api/fundamentals/live?symbol=D05.SI",
-            "/api/fundamentals/live?symbol=UNVR",
-            "/api/fundamentals/live?symbol=BBCA&symbol=BBRI",
-            "/api/fundamentals/live?symbol=BBCA&extra=1",
+        for (uri, code) in [
+            (PATH, "invalid_fundamentals_query"),
+            (
+                "/api/fundamentals/live?symbol=BBCA,BBRI",
+                "invalid_fundamentals_query",
+            ),
+            (
+                "/api/fundamentals/live?symbol=%5EJKSE",
+                "invalid_fundamentals_query",
+            ),
+            (
+                "/api/fundamentals/live?symbol=D05.SI",
+                "invalid_fundamentals_query",
+            ),
+            (
+                "/api/fundamentals/live?symbol=BBCA&symbol=BBRI",
+                "invalid_fundamentals_query",
+            ),
+            (
+                "/api/fundamentals/live?symbol=BBCA&extra=1",
+                "invalid_fundamentals_query",
+            ),
+            (
+                "/api/fundamentals/live?symbol=ZZZZ",
+                "fundamentals_unsupported",
+            ),
+            (
+                "/api/fundamentals/live?symbol=LQ45",
+                "fundamentals_unsupported",
+            ),
+            (
+                "/api/fundamentals/live?symbol=XISR",
+                "fundamentals_unsupported",
+            ),
+            (
+                "/api/fundamentals/live?symbol=BBCA-W",
+                "fundamentals_unsupported",
+            ),
         ] {
             let response = request(app.clone(), uri).await;
             assert_eq!(response.status(), StatusCode::BAD_REQUEST);
             expect_no_store(&response);
+            assert_eq!(response.headers()[ATTEMPTS], "0");
+            assert_eq!(json(response).await["error"]["code"], code);
         }
         assert_eq!(provider.calls.load(Ordering::Relaxed), 0);
     }
@@ -520,11 +556,12 @@ mod tests {
         drop(slot);
 
         // Advance the lookup clock without a real sleep.
-        let inserted = access.reports.lock().unwrap()["BBCA"].0;
+        let symbol = Symbol::parse("BBCA").unwrap();
+        let inserted = access.reports.lock().unwrap()[&symbol].0;
         assert!(access
-            .cached("BBCA", inserted + CACHE_TTL - Duration::from_secs(1))
+            .cached(&symbol, inserted + CACHE_TTL - Duration::from_secs(1))
             .is_some());
-        assert!(access.cached("BBCA", inserted + CACHE_TTL).is_none());
+        assert!(access.cached(&symbol, inserted + CACHE_TTL).is_none());
         let refreshed = request(app, LIVE).await;
         assert_eq!(refreshed.status(), StatusCode::OK);
         assert!(!refreshed.headers().contains_key("x-idx-fundamentals-cache"));
@@ -557,7 +594,7 @@ mod tests {
     async fn full_and_partial_reports_match_shared_cli_service() {
         for mode in [Mode::Complete, Mode::Partial] {
             let (provider, app) = fixture(mode, Some(Arc::new(Access::new())));
-            for ticker in PILOT {
+            for ticker in REGRESSION {
                 let cli = service::fundamentals(provider.as_ref(), &Symbol::parse(ticker).unwrap())
                     .await
                     .unwrap();
@@ -579,8 +616,41 @@ mod tests {
                 assert_eq!(response.headers()[ATTEMPTS], "0");
                 assert_eq!(json(response).await, expected);
             }
-            assert_eq!(provider.calls.load(Ordering::Relaxed), 10);
+            assert_eq!(provider.calls.load(Ordering::Relaxed), 2 * REGRESSION.len());
         }
+    }
+
+    #[test]
+    fn cache_evicts_the_oldest_and_prunes_expired_entries_at_capacity() {
+        let universe = idx::universe::load(None).unwrap();
+        let access = Access::new();
+        let now = Instant::now();
+        let report = |symbol: &Symbol| {
+            let mut data = Fundamentals::empty(symbol.clone(), "fixture:summary");
+            data.valuation.market_cap = Some(1000.0);
+            public_envelope(SCHEMA_FUNDAMENTALS, Sourced::fresh(data, "fixture"))
+        };
+        for (i, issuer) in universe.iter().take(CACHE_CAPACITY).enumerate() {
+            access.remember(
+                now + Duration::from_millis(i as u64),
+                report(&issuer.symbol),
+            );
+        }
+        let later = now + Duration::from_secs(1);
+        assert!(access.cached(&universe[0].symbol, later).is_some());
+        access.remember(later, report(&universe[CACHE_CAPACITY].symbol));
+        assert!(access.cached(&universe[0].symbol, later).is_none());
+        assert!(access.cached(&universe[1].symbol, later).is_some());
+        assert!(access
+            .cached(&universe[CACHE_CAPACITY].symbol, later)
+            .is_some());
+        assert_eq!(access.reports.lock().unwrap().len(), CACHE_CAPACITY);
+
+        access.remember(
+            later + CACHE_TTL,
+            report(&universe[CACHE_CAPACITY + 1].symbol),
+        );
+        assert_eq!(access.reports.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
