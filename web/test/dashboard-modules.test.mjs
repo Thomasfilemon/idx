@@ -149,7 +149,7 @@ test("fundamentals cancel and ignore an earlier ticker response, keeping nulls a
 
 import { createLiveFundamentalsPanel } from "../public/dashboard/fundamentals-live.mjs";
 
-test("public report loads automatically, is pilot-only and clears late ticker responses", async () => {
+test("public reports follow the selected equity and ignore late ticker responses", async () => {
   const nodes = new Map();
   const document = { getElementById(id) {
     if (!nodes.has(id)) nodes.set(id, {
@@ -161,7 +161,7 @@ test("public report loads automatically, is pilot-only and clears late ticker re
   const requests = [];
   const api = { get: (path, signal) => new Promise((resolve, reject) =>
     requests.push({ path, signal, resolve, reject })) };
-  let symbol = "BBCA";
+  let symbol = "pwon.jk";
   const formatting = createFormatting();
   formatting.setLocale("en-GB");
   const panel = createLiveFundamentalsPanel({ document, api, formatting,
@@ -177,17 +177,17 @@ test("public report loads automatically, is pilot-only and clears late ticker re
   panel.update();
   assert.equal(requests.length, 1);
   const earlier = requests[0];
-  assert.equal(earlier.path, "/api/fundamentals/live?symbol=BBCA");
-  symbol = "BBRI";
+  assert.equal(earlier.path, "/api/fundamentals/live?symbol=PWON");
+  symbol = "SIDO";
   panel.update();
   assert.equal(earlier.signal.aborted, true);
   assert.equal(requests.length, 2);
-  assert.equal(requests[1].path, "/api/fundamentals/live?symbol=BBRI");
-  earlier.resolve(response("BBCA"));
+  assert.equal(requests[1].path, "/api/fundamentals/live?symbol=SIDO");
+  earlier.resolve(response("PWON"));
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(get("data").hidden, true);
-  requests[1].resolve(response("BBRI"));
+  requests[1].resolve(response("SIDO"));
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(get("data").hidden, false);
@@ -207,16 +207,17 @@ test("public report loads automatically, is pilot-only and clears late ticker re
   assert.equal(get("data").hidden, false);
 
   const mixed = get("load").click();
-  requests[2].resolve(response("BBRI", { financial_currency: "USD", per_share: {} }));
+  requests[2].resolve(response("SIDO", { financial_currency: "USD", per_share: {} }));
   await mixed;
-  assert.equal(get("eps").textContent, "—");
-  assert.equal(get("pb").textContent, "—");
+  assert.equal(get("eps").textContent, "N/A");
+  assert.equal(get("pb").textContent, "N/A");
+  assert.match(get("status").textContent, /Some metrics are unavailable/);
   assert.match(get("comparability").textContent, /mismatched currencies/);
   const wrong = get("load").click();
   requests[3].resolve(response("BBCA"));
   await wrong;
   assert.match(get("status").textContent, /Refresh failed/);
-  assert.equal(get("pb").textContent, "—");
+  assert.equal(get("pb").textContent, "N/A");
   const busy = get("load").click();
   assert.match(get("status").textContent, /Loading/);
   assert.doesNotMatch(get("status").textContent, /failed|busy/);
@@ -236,10 +237,16 @@ test("public report loads automatically, is pilot-only and clears late ticker re
   assert.equal(get("load").disabled, true);
   await get("load").click();
   assert.equal(requests.length, 7);
-  symbol = "UNVR";
+  symbol = "ZZZZ";
   panel.update();
+  requests[7].reject(Object.assign(new Error("HTTP 400"), { status: 400, code: "fundamentals_unsupported" }));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.match(get("status").textContent, /Select an IDX-listed equity/);
   assert.equal(get("load").disabled, true);
   assert.equal(get("data").hidden, true);
   await get("load").click();
-  assert.equal(requests.length, 7);
+  symbol = "^JKSE";
+  panel.update();
+  assert.equal(requests.length, 8);
 });

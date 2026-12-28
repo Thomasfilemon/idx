@@ -674,7 +674,7 @@ pub fn foreign_value_totals(days: &[ForeignValueDay]) -> ForeignValueTotals {
         foreign_buy_value: sum(|d| d.foreign_buy_value),
         foreign_sell_value: sum(|d| d.foreign_sell_value),
         foreign_net_value: sum(|d| d.foreign_net_value),
-        foreign_share_pct: (traded > 0.0).then(|| sides / (2.0 * traded) * 100.0),
+        foreign_share_pct: (traded > 0.0).then_some(sides / (2.0 * traded) * 100.0),
         net_buy_sessions: signs.iter().filter(|s| **s > 0).count(),
         net_sell_sessions: signs.iter().filter(|s| **s < 0).count(),
         streak: streak(&signs),

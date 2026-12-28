@@ -240,11 +240,11 @@ tests. Live feed access, public display, caching and redistribution must be
 cleared before replacing the curated snapshot with provider data. The CLI's
 existing provider and cache behavior is independent of this pilot.
 
-### Public provider-reported fundamentals pilot
+### On-demand public fundamentals
 
-The FY2025 historical snapshot remains available alongside the provider-reported
-pilot. `GET /api/fundamentals/live?symbol=BBCA` reuses the upstream Rust
-fundamentals service. The route is off by default. Set
+The FY2025 historical snapshot remains independent of the live report.
+`GET /api/fundamentals/live?symbol=PWON` reuses the upstream Rust fundamentals
+service for one selected IDX equity. The route is off by default. Set
 `IDX_API_PUBLIC_FUNDAMENTALS_ENABLED=true` on the API service to enable it.
 Unset or `false` disables it and returns 404 `fundamentals_disabled` without
 calling the provider. Other values fail startup. This flag is server-side
@@ -253,24 +253,28 @@ changes can trigger a deploy or restart, so verify the active revision and
 response before assuming the switch has taken effect. Previously cached public
 responses may remain in HTTP caches for their remaining max-age.
 
-The Stock Explorer loads a report automatically for BBCA, BBRI, BMRI, TLKM
-and ASII when selected. Only these issuers can reach the upstream service.
-The panel contains a manual refresh/retry action. Chart controls do not
-reload the panel and the FY2025 snapshot remains independent.
+Stock Explorer requests the selected ticker automatically. The API normalizes
+IDX ticker aliases such as `pwon.jk`, uses the existing IDX equity universe
+backed by the issuer catalog, and rejects indices, foreign tickers, derivatives,
+and symbols outside the universe before contacting a provider. Listing
+eligibility does not guarantee available metrics. An issuer missing from the
+bundled snapshot needs a catalog update before users can discover it there.
+Chart controls do not reload the panel.
 
 The route inherits existing API rate and concurrency limits. At most one
 upstream fundamentals operation runs at a time and an overlapping miss
 returns 503 `fundamentals_busy` without queueing. The handler uses the existing
 25-second provider deadline and returns 504 `timeout` if exceeded.
 Malformed requests and unsupported issuers return 400 with distinct error
-codes. A report with no usable pilot metric returns 503
+codes. A report with no usable displayed metric returns 503
 `fundamentals_unavailable`. Standard provider errors retain the existing API
 status mapping. The shared limiter returns 429 with its existing Retry-After
 value. Busy and provider failures have no guaranteed recovery time.
 
-A five-minute, process-local cache stores fresh, usable normalized reports.
-It is keyed by canonical ticker, bounded to the five issuers, and checked
-before the provider slot. It is lost when the process restarts. Upstream still
+A five-minute, process-local cache stores up to 128 fresh, usable normalized
+reports keyed by canonical ticker. At capacity it reclaims expired entries
+first and evicts the oldest insertion if still full. It is checked before the
+provider slot and lost when the process restarts. Upstream still
 controls its own raw cache and freshness. A warm fallback fixture made one
 backend request to Yahoo despite cached MSN payloads. Serving the normalized
 report within its TTL avoids that work. Hits set `cached: true` and
@@ -287,6 +291,20 @@ the upstream provider cache. `x-idx-upstream-attempts` counts backend GET/POST
 attempts during the request, including provider fallbacks and explicit
 retries. It excludes redirects and retries internal to the HTTP client.
 Requests rejected before provider work have zero attempts.
+
+#### Additional financial statement fields
+
+The upstream `stocks financials` command can already retrieve total revenue,
+net income, total assets, total liabilities (net of minority interests in the
+Yahoo field), operating cash flow and free cash flow through Yahoo's
+fundamentals timeseries endpoint. Monetary values are reported in currency
+units, with a currency and end date when the source supplies them. Annual and
+quarterly records support all six fields. TTM records support flows (revenue,
+net income and both cash flows), with balance-sheet fields absent. Field
+coverage varies by issuer and period. The current MSN provider implements
+ratio fundamentals, while statement periods are available through Yahoo in
+the existing Auto chain. These statement fields are outside the live panel's
+eight-metric scope.
 
 Enable publicly only after the owner approves release and reviews applicable
 provider conditions. [Yahoo Finance data terms](https://in.help.yahoo.com/kb/SLN2310.html)

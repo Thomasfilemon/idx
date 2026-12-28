@@ -1,5 +1,6 @@
-"""Serve a loopback Stock Explorer preview for local public-pilot evaluation."""
+"""Serve a loopback Stock Explorer preview for public fundamentals."""
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,6 @@ PUBLIC = SCRIPTS.parent / "public"
 STAGING = "https://thomas-idx-screener-staging.onrender.com"
 LIVE = "/api/fundamentals/live"
 API_PATHS = {LIVE, "/api/fundamentals", "/api/history", "/api/quote", "/api/market", "/healthz"}
-PILOT = {"BBCA", "BBRI", "BMRI", "TLKM", "ASII"}
 MAX_BODY = 4 * 1024 * 1024
 
 
@@ -53,7 +53,7 @@ class PreviewHandler(SimpleHTTPRequestHandler):
         headers = {"Accept": "application/json"}
         if url.path == LIVE:
             params = parse_qs(url.query, keep_blank_values=True)
-            if set(params) != {"symbol"} or len(params["symbol"]) != 1 or params["symbol"][0] not in PILOT:
+            if set(params) != {"symbol"} or len(params["symbol"]) != 1 or not re.fullmatch(r"[A-Z]{1,12}", params["symbol"][0]):
                 self.send_error(400)
                 return
         try:

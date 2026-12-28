@@ -501,7 +501,8 @@ def preview_smoke(browser, width, screenshots, preview):
                 "cached": True, "stale": True,
                 "data": {"symbol": symbol, "currency": "IDR",
                          "valuation": {"market_cap": 1230000000000, "pe_trailing": 10, "price_to_book": 2},
-                         "per_share": {"eps_ttm": 100}, "profitability": {"roe_pct": 15, "roa_pct": 2.5},
+                         "per_share": {"eps_ttm": 100 if symbol != "PWON" else None},
+                         "profitability": {"roe_pct": 15, "roa_pct": 2.5},
                          "dividend": {"yield_pct": 0}, "health": {"debt_to_equity": 0.6},
                          "sources": ["fixture:summary"]}})
         elif path == "/api/quote":
@@ -555,10 +556,12 @@ def preview_smoke(browser, width, screenshots, preview):
     page.locator("#add").click()
     expect(page.locator("#live-fundamentals-data")).to_be_visible()
     assert live_requests == ["BBCA", "BBRI"]
-    page.locator("#symbol").fill("UNVR")
+    page.locator("#symbol").fill("PWON")
     page.locator("#add").click()
-    expect(button).to_be_disabled()
-    assert live_requests == ["BBCA", "BBRI"]
+    expect(page.locator("#live-fundamentals-data")).to_be_visible()
+    expect(page.locator("#live-fundamentals-eps")).to_have_text("N/A")
+    expect(page.locator("#live-fundamentals-status")).to_contain_text("Sebagian metrik tidak tersedia")
+    assert live_requests == ["BBCA", "BBRI", "PWON"]
     assert not errors, errors
     page.close()
     print(f"local preview {width}px: automatic data, localization and selection passed", flush=True)

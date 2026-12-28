@@ -702,12 +702,10 @@ pub fn earnings(e: &Earnings, color: bool) -> String {
         let mut t = base_table(color);
         t.set_header(header(&["Period", "Revenue", "Earnings", "Margin"]));
         for r in e.yearly.iter().chain(e.quarterly.iter()) {
-            let margin = r
-                .profit_margin_pct
-                .or_else(|| match (r.revenue, r.earnings) {
-                    (Some(rev), Some(earn)) if rev != 0.0 => Some(earn / rev * 100.0),
-                    _ => None,
-                });
+            let margin = r.profit_margin_pct.or(match (r.revenue, r.earnings) {
+                (Some(rev), Some(earn)) if rev != 0.0 => Some(earn / rev * 100.0),
+                _ => None,
+            });
             t.add_row(vec![
                 Cell::new(&r.period).add_attribute(Attribute::Bold),
                 money(r.revenue),

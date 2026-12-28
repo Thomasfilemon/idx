@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Request live fundamentals on demand for IDX equities in the issuer universe,
+  with a bounded origin cache and the existing provider chain.
+
 - The Stock Explorer automatically displays provider-reported live fundamentals
   for BBCA, BBRI, BMRI, TLKM and ASII when the API flag is enabled. The route
   defaults to disabled and reuses valid fresh reports for up to five minutes.
