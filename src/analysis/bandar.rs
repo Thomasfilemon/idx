@@ -102,7 +102,7 @@ fn vwap(flows: &[BrokerFlow]) -> Option<f64> {
             }
         }
     }
-    (shares > 0.0).then(|| value / shares)
+    (shares > 0.0).then_some(value / shares)
 }
 
 pub fn tier(s: &BrokerSummary, top: u32) -> BandarTier {

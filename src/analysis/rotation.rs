@@ -90,13 +90,13 @@ pub fn path(
     let rs: Vec<Option<f64>> = stock
         .iter()
         .zip(bench)
-        .map(|(s, b)| (s.1 > 0.0 && b.1 > 0.0).then(|| 100.0 * s.1 / b.1))
+        .map(|(s, b)| (s.1 > 0.0 && b.1 > 0.0).then_some(100.0 * s.1 / b.1))
         .collect();
     let ratio = normalised(&rs, window);
     let roc: Vec<Option<f64>> = (0..ratio.len())
         .map(|i| {
             let (prev, now) = (ratio[i.checked_sub(1)?]?, ratio[i]?);
-            (prev != 0.0).then(|| 100.0 * (now / prev - 1.0))
+            (prev != 0.0).then_some(100.0 * (now / prev - 1.0))
         })
         .collect();
     let momentum = normalised(&roc, window);
