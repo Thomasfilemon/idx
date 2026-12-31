@@ -14,18 +14,51 @@ const sortRows = (items, sort) => [...items].sort((a, b) => {
 
 export function createWatchlistPanel({ document, api, formatting, i18n, metaState, onSelect, onStatusChange, initialSymbol = "BBCA" }) {
   const $ = id => document.getElementById(id);
-  const { number, money, signed, cls, date, quoteChange } = formatting;
+  const { number, money, signed, signedPercent, cls, date, quoteChange } = formatting;
   const { tr, setLocalizedMessage } = i18n;
   const symbols = ["BBCA", "BBRI", "TLKM"];
-  if (!symbols.includes(initialSymbol)) symbols.push(initialSymbol);
+  const stockPage = document.body?.dataset?.page === "stock";
+  // Reserve one slot for the inspected issuer within the existing 20-symbol API limit.
+  const limit = stockPage ? 19 : 20;
+  if (!stockPage && !symbols.includes(initialSymbol)) symbols.push(initialSymbol);
   let selected = initialSymbol, rows = [];
   let filter = "", sort = "symbol";
   const quotesPanel = createPanelState();
+  const requestedSymbols = () => stockPage && !symbols.includes(selected) ? [...symbols, selected] : symbols;
+  const catalogNames = new Map();
+  let lastRequested = [];
+  function selectStock(symbol, name) {
+    if (name) catalogNames.set(symbol, name);
+    if (symbol === selected) { render(); return; }
+    selected = symbol;
+    setLocalizedMessage($("watchlist-feedback"), () => "");
+    render();
+    onSelect();
+    if (requestedSymbols().some(symbol => !lastRequested.includes(symbol))) loadQuotes();
+  }
+  function addToWatchlist(symbol, feedback) {
+    if (symbols.includes(symbol)) return true;
+    if (symbols.length >= limit) {
+      setLocalizedMessage(feedback, () => tr("Watchlist sudah berisi ", "The watchlist already contains ") + limit + " ticker.");
+      return false;
+    }
+    symbols.push(symbol);
+    return true;
+  }
+  if (stockPage) $("watchlist-toggle").addEventListener("click", () => {
+    const index = symbols.indexOf(selected);
+    if (index !== -1) symbols.splice(index, 1);
+    else if (!addToWatchlist(selected, $("watchlist-feedback"))) return;
+    setLocalizedMessage($("watchlist-feedback"), () => "");
+    render();
+    // The selected quote remains in the same batch, so no request is needed.
+  });
 
   function renderList() {
     const focusedStock = document.activeElement;
     const focusedTicker = focusedStock?.dataset?.ticker;
-    const visible = sortRows(rows.filter(q => q.symbol.toUpperCase().includes(filter) || String(q.name || "").toUpperCase().includes(filter)), sort);
+    const watched = stockPage ? symbols.map(symbol => rows.find(row => row.symbol === symbol) || { symbol, name: catalogNames.get(symbol) }) : rows;
+    const visible = sortRows(watched.filter(q => q.symbol.toUpperCase().includes(filter) || String(q.name || "").toUpperCase().includes(filter)), sort);
     const list = visible.map(q => {
       const b = document.createElement("button"); b.type = "button";
       b.dataset.ticker = q.symbol;
@@ -35,9 +68,10 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
       const ticker = document.createElement("div"); ticker.className = "ticker"; ticker.textContent = q.symbol;
       const company = document.createElement("div"); company.className = "company"; company.textContent = q.name || tr("Nama belum tersedia", "Name unavailable");
       const price = document.createElement("div"); price.className = "price"; price.textContent = money(q.price);
-      const change = document.createElement("div"); change.className = "change " + cls(q.change_pct); change.textContent = signed(q.change_pct, "%");
+      const change = document.createElement("div"); change.className = "change " + cls(q.change_pct); change.textContent = stockPage ? signedPercent(q.change_pct) : signed(q.change_pct, "%");
       left.append(ticker, company); right.append(price, change); b.append(left, right);
       b.addEventListener("click", () => {
+        if (stockPage) { selectStock(q.symbol); return; }
         if (selected === q.symbol) return;
         selected = q.symbol;
         renderList();
@@ -49,27 +83,35 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
     $("stocks").replaceChildren(...list);
     $("stocks").setAttribute("data-loading", String(quotesPanel.loading && !list.length));
     if (focusedTicker) list.find(button => button.dataset.ticker === focusedTicker)?.focus({ preventScroll: true });
-    $("empty").textContent = !visible.length && !quotesPanel.loading && !quotesPanel.error ? (filter && rows.length ? tr("Tidak ada saham yang cocok dengan pencarian.", "No stocks match your search.") : tr("Data saham belum tersedia.", "Stock data is unavailable.")) : "";
+    $("empty").textContent = !visible.length && !quotesPanel.loading && !quotesPanel.error ? (filter && watched.length ? tr("Tidak ada saham yang cocok dengan pencarian.", "No stocks match your search.") : tr("Data saham belum tersedia.", "Stock data is unavailable.")) : "";
   }
   function renderDetail() {
     const q = rows.find(x => x.symbol === selected);
     for (const id of ["detail-price", "detail-change", "detail-volume", "detail-time"]) {
       $(id).setAttribute("data-loading", String(quotesPanel.loading && !q));
     }
-    $("detail-title").textContent = selected + tr(" · Detail saham", " · Stock details");
-    $("detail-name").textContent = q?.name || tr("Data belum tersedia", "Data unavailable");
-    $("detail-source").textContent = quotesPanel.meta?.provider || "—";
+    $("detail-title").textContent = selected + (stockPage ? "" : tr(" · Detail saham", " · Stock details"));
+    $("detail-name").textContent = q?.name || catalogNames.get(selected) || tr("Data belum tersedia", "Data unavailable");
+    $("detail-source").textContent = (stockPage && !q ? null : quotesPanel.meta?.provider) || "—";
     $("detail-price").textContent = money(q?.price);
-    $("detail-change").textContent = quoteChange(q?.change, q?.change_pct);
+    $("detail-change").textContent = stockPage
+      ? (Number.isFinite(q?.change) ? signed(q.change) + (Number.isFinite(q.change_pct) ? " (" + signedPercent(q.change_pct) + ")" : "") : signedPercent(q?.change_pct))
+      : quoteChange(q?.change, q?.change_pct);
     $("detail-change").className = cls(q?.change_pct);
     $("detail-volume").textContent = number(q?.volume);
     $("detail-time").textContent = date(q?.market_time);
+    if (stockPage) {
+      const watched = symbols.includes(selected);
+      const toggle = $("watchlist-toggle");
+      toggle.setAttribute("aria-pressed", String(watched));
+      toggle.textContent = watched ? tr("Hapus dari watchlist", "Remove from watchlist") : tr("Tambah ke watchlist", "Add to watchlist");
+    }
   }
   function render() {
     renderList();
     renderDetail();
     $("retry-quotes").hidden = !quotesPanel.error;
-    const missing = quotesPanel.meta && !quotesPanel.loading && !quotesPanel.error ? symbols.filter(s => !rows.some(q => q.symbol === s)) : [];
+    const missing = quotesPanel.meta && !quotesPanel.loading && !quotesPanel.error ? requestedSymbols().filter(s => !rows.some(q => q.symbol === s)) : [];
     $("notice").textContent = metaState(quotesPanel) + (missing.length ? tr(" · Tidak ditemukan: ", " · Not found: ") + missing.join(", ") : "");
   }
   function refresh() {
@@ -77,7 +119,8 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
     onStatusChange();
   }
   function loadQuotes() {
-    return loadPanel(api, quotesPanel, "/api/quote?symbols=" + encodeURIComponent(symbols.join(",")),
+    lastRequested = [...requestedSymbols()];
+    return loadPanel(api, quotesPanel, "/api/quote?symbols=" + encodeURIComponent(requestedSymbols().join(",")),
       "idx.quotes.v1", Array.isArray, data => {
         rows = (data ?? []).filter(x => x && typeof x.symbol === "string")
           .map(x => ({ ...x, symbol: normalizeSymbol(x.symbol) }));
@@ -134,6 +177,14 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
         button.className = "stock";
         button.textContent = issuer.symbol + " · " + issuer.name;
         button.addEventListener("click", () => {
+          if (stockPage) {
+            $("issuer-query").value = issuer.symbol;
+            $("issuer-query").focus();
+            results.replaceChildren();
+            setLocalizedMessage(status, () => "");
+            selectStock(issuer.symbol, issuer.name);
+            return;
+          }
           $("symbol").value = issuer.symbol;
           $("symbol").removeAttribute("aria-invalid");
           setLocalizedMessage($("symbol-feedback"), () => "");
@@ -142,7 +193,7 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
         return button;
       });
       results.replaceChildren(...buttons);
-      setLocalizedMessage(status, () => matches.length ? tr("Menampilkan ", "Showing ") + buttons.length + tr(" dari ", " of ") + matches.length + tr(" hasil. Pilih emiten untuk mengisi ticker.", " results. Select an issuer to fill the ticker field.")
+      setLocalizedMessage(status, () => matches.length ? tr("Menampilkan ", "Showing ") + buttons.length + tr(" dari ", " of ") + matches.length + (stockPage ? tr(" hasil. Pilih emiten.", " results. Select an issuer.") : tr(" hasil. Pilih emiten untuk mengisi ticker.", " results. Select an issuer to fill the ticker field."))
         : tr("Emiten tidak ditemukan di katalog.", "No issuers found in the catalog."));
     } catch {
       if (id === issuerSearchId) setLocalizedMessage(status, () => tr("Katalog tidak tersedia. Coba cari lagi atau masukkan ticker secara manual.", "Catalog unavailable. Try again or enter a ticker manually."));
@@ -166,12 +217,16 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
       input.focus();
       return;
     }
-    if (!symbols.includes(s)) {
-      if (symbols.length >= 20) {
-        setLocalizedMessage(feedback, () => tr("Watchlist sudah berisi 20 ticker.", "The watchlist already contains 20 tickers."));
-        return;
-      }
-      symbols.push(s);
+    if (!addToWatchlist(s, feedback)) return;
+    if (stockPage) {
+      const wasSelected = selected === s;
+      selectStock(s);
+      input.value = "";
+      input.removeAttribute("aria-invalid");
+      setLocalizedMessage(feedback, () => "");
+      // A newly added ticker may not yet have a quote. Selection normally fetches it.
+      if (wasSelected && !rows.some(row => row.symbol === s) && !quotesPanel.loading) loadQuotes();
+      return;
     }
     selected = s;
     onSelect();
@@ -184,6 +239,12 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
   $("explorer-sort").addEventListener("change", e => { sort = allowedSorts.has(e.target.value) ? e.target.value : "symbol"; renderList(); });
   function restore(symbol) {
     if (symbol === selected) return;
+    if (stockPage) {
+      selected = symbol;
+      render();
+      if (requestedSymbols().some(symbol => !lastRequested.includes(symbol))) loadQuotes();
+      return;
+    }
     selected = symbol;
     if (!symbols.includes(symbol)) {
       if (symbols.length === 20) symbols.pop();

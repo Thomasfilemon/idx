@@ -4,6 +4,7 @@ import { createI18n } from "./i18n.mjs";
 import { createPanelStatus } from "./status.mjs";
 import { createMarketPanel } from "./market.mjs";
 import { createWatchlistPanel, normalizeSymbol, validSymbol } from "./watchlist.mjs";
+import { createRangeControl } from "./range.mjs";
 import { createHistoryPanel } from "./history.mjs";
 import { createFundamentalsPanel } from "./fundamentals.mjs";
 import { createLiveFundamentalsPanel } from "./fundamentals-live.mjs";
@@ -102,7 +103,8 @@ export function initDashboard({ document, fetch, storage }) {
     initialSymbol: route.symbol, onStatusChange: renderRefresh,
     onSelect: () => { saveRoute("pushState"); history.update(); fundamentals?.update(); liveFundamentals?.update(); },
   });
-  const history = watchlist && createHistoryPanel({ ...context, selectedSymbol: watchlist.selected });
+  const rangeControl = watchlist && createRangeControl($("history-range"));
+  const history = watchlist && createHistoryPanel({ ...context, selectedSymbol: watchlist.selected, rangeControl });
   const fundamentals = stockPage ? createFundamentalsPanel({ ...context, selectedSymbol: watchlist.selected }) : null;
   const liveFundamentals = stockPage && $("live-fundamentals")
     ? createLiveFundamentalsPanel({ ...context, selectedSymbol: watchlist.selected }) : null;
@@ -110,19 +112,20 @@ export function initDashboard({ document, fetch, storage }) {
     if (!stockPage) return;
     const url = new URL(browser.location.href);
     url.searchParams.set("symbol", watchlist.selected());
-    url.searchParams.set("range", $("history-range").value);
+    url.searchParams.set("range", rangeControl.get());
     if (url.href !== browser.location.href) browser.history[method](null, "", url);
   }
   if (stockPage) {
-    $("history-range").value = route.range;
+    $("watchlist-disclosure").open = browser.matchMedia("(min-width: 901px)").matches;
+    rangeControl.set(route.range);
     history.update();
     fundamentals.update();
     liveFundamentals?.update();
     saveRoute("replaceState");
-    $("history-range").addEventListener("change", () => saveRoute("pushState"));
+    rangeControl.bind(() => saveRoute("pushState"));
     browser.addEventListener("popstate", () => {
       const route = readRoute();
-      $("history-range").value = route.range;
+      rangeControl.set(route.range);
       watchlist.restore(route.symbol);
       saveRoute("replaceState");
       history.update();
@@ -163,7 +166,7 @@ export function initDashboard({ document, fetch, storage }) {
     market?.load();
   });
   $("retry-quotes")?.addEventListener("click", () => {
-    $("symbol").focus();
+    $(stockPage ? "issuer-query" : "symbol").focus();
     watchlist?.load();
   });
   i18n.bind(() => {

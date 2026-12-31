@@ -1,10 +1,11 @@
 import { ensureEnvelope } from "./api.mjs";
 import { validHistory, completeOhlc, historyGeometry, historyPosition, historicalRecords } from "./history-data.mjs";
+import { createRangeControl } from "./range.mjs";
 import { BackendStartupError } from "./readiness.mjs";
 
 const RECORDS_PER_PAGE = 7;
 
-export function createHistoryPanel({ document, api, formatting, i18n, selectedSymbol }) {
+export function createHistoryPanel({ document, api, formatting, i18n, selectedSymbol, rangeControl = createRangeControl(document.getElementById("history-range")) }) {
   const $ = id => document.getElementById(id);
   const { number, money, date } = formatting;
   const { tr, setLocalizedMessage } = i18n;
@@ -28,6 +29,7 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
   let historySource;
   let olderLoading = false;
   let preferredMode = "candlestick";
+  let manualSelection = false;
   const host = $("financial-chart");
   const records = $("history-records");
   const moreRecords = stockPage ? $("history-records-more") : null;
@@ -95,9 +97,11 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
       if (chartVersion !== version) return;
       host.hidden = false;
       chart = createFinancialChart(host, points, mode, document.documentElement.lang, index => {
-        $("history-point").value = String(index);
+        if (index == null && manualSelection) return;
+        if (index != null) manualSelection = false;
+        $("history-point").value = String(index ?? historyData.points.length - 1);
         showHistoryObservation();
-      }, historyData.next_before ? () => loadOlder() : undefined, visibleRange);
+      }, historyData.next_before ? () => loadOlder() : undefined, visibleRange, stockPage);
       if (controls && historyData.calculation) chart.setIndicators(selectedIndicators());
       $("history-data").classList.add("interactive");
     } catch {
@@ -116,6 +120,7 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
   function renderLabels({ points, currency, range }) {
     const { low, high, maxVolume } = geometry;
     const weekly = range === "all";
+    if (stockPage) $("history-interval").textContent = weekly ? tr("Mingguan", "Weekly") : tr("Harian", "Daily");
     if ($("weekly-notice")) $("weekly-notice").hidden = !weekly;
     if ($("daily-notice")) $("daily-notice").hidden = weekly;
     const first = points[0].date, last = points.at(-1).date;
@@ -238,7 +243,7 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
         : tr("Observasi tidak memenuhi syarat.", "Observation is not eligible.");
       else if (values.length && selectedIndicators().some(key => row?.[key] == null))
         reason = number(row.observations) + (historyData.range === "all" ? tr(" minggu berurutan tersedia.", " consecutive weeks available.") : tr(" sesi berurutan tersedia.", " consecutive sessions available."));
-      $("indicator-readout").textContent = [point.date, ...values, reason].filter(Boolean).join(" · ");
+      $("indicator-readout").textContent = [...values, reason].filter(Boolean).join(" · ") || tr("Tidak ada indikator aktif.", "No active indicators.");
     }
     slider.setAttribute("aria-valuetext", label);
     if (stockPage) {
@@ -255,6 +260,7 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
     }
   }
   $("history-point").addEventListener("input", () => {
+    manualSelection = true;
     showHistoryObservation();
     if (historyData) chart?.inspect(historyData.points[Number($("history-point").value)]);
   });
@@ -270,7 +276,7 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
     }
     const symbol = selectedSymbol();
     if (document.body?.dataset?.page === "stock") $("chart-symbol").textContent = symbol;
-    const range = $("history-range").value;
+    const range = rangeControl.get();
     const key = symbol + ":" + range;
     if (!force && key === historyKey) return;
     historyKey = key;
@@ -286,6 +292,8 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
     const status = $("history-status");
     if (document.defaultView) clearChart();
     historyData = undefined;
+    manualSelection = false;
+    if (stockPage) $("history-chart-area").hidden = true;
     tableDirty = true;
     $("history-rows").replaceChildren();
     $("history-data").hidden = true;
@@ -321,6 +329,7 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
       $("history-point").value = String(data.points.length - 1);
       renderLabels(historyData);
       $("history-data").hidden = false;
+      if (stockPage) $("history-chart-area").hidden = false;
       if (document.defaultView) drawChart();
       setLocalizedMessage(status, () => symbol + " · " + (provider || tr("Provider tidak diketahui", "Unknown provider"))
         + (stale ? tr(" · Data lama dari provider", " · Stale provider data") : cached ? tr(" · Respons dari cache", " · Cached response") : "")
@@ -397,9 +406,9 @@ export function createHistoryPanel({ document, api, formatting, i18n, selectedSy
     }
   }
   $("history-panel").addEventListener("toggle", () => updateHistory());
-  $("history-range").addEventListener("change", () => updateHistory());
+  rangeControl.bind(() => updateHistory());
   $("history-retry").addEventListener("click", () => {
-    $("history-range").focus();
+    rangeControl.focus();
     updateHistory(true);
   });
   return {
