@@ -98,10 +98,22 @@ def pages(destination, loopback_api=False):
             search = '<form id="issuer-search" ' + search + '</form>'
             search = search.replace('The catalog uses the repository’s issuer snapshot. Quotes load after a ticker is added.', 'Catalog: repository issuer snapshot.').replace('Katalog mengikuti snapshot emiten di repositori. Harga dimuat setelah ticker ditambahkan.', 'Katalog: snapshot emiten repositori.')
             html = html.replace('<div class="dashboard-body">',
-                                '<div class="stock-search">' + search + '</div>\n' + quote +
+                                '<div class="stock-search">' + search + '</div>\n<div id="watchlist-mobile-slot"></div>\n' + quote +
                                 '<div class="dashboard-body">' + panel)
+            html = html.replace('<section class="dashboard-list" aria-labelledby="watchlist-heading">', '<section id="watchlist-panel" class="dashboard-list" aria-labelledby="watchlist-heading">')
+            quick_switch = '''
+              <div class="watchlist-quick-nav">
+                <div class="watchlist-quick-heading">
+                  <h3 id="watchlist-quick-heading">Watchlist</h3>
+                  <button id="watchlist-view-all" type="button" aria-expanded="false" aria-controls="watchlist-disclosure">
+                    <span id="watchlist-view-all-label">Lihat semua</span><span class="watchlist-chevron" aria-hidden="true"></span>
+                  </button>
+                </div>
+                <div id="watchlist-quick-switch" role="group" aria-label="Pilih saham dari watchlist" data-en-aria-label="Switch watched stock"></div>
+                <p id="watchlist-quick-empty" class="notice" hidden data-en="Your watchlist is empty.">Watchlist kosong.</p>
+              </div>'''
             html = html.replace('<div class="section-head"><h3 id="watchlist-heading" data-en="Stock watchlist">Daftar pantau saham</h3></div>',
-                                '<details id="watchlist-disclosure" open><summary id="watchlist-heading" data-en="Stock watchlist">Daftar pantau saham</summary>')
+                                quick_switch + '<details id="watchlist-disclosure" open><summary id="watchlist-heading" data-en="Stock watchlist">Daftar pantau saham</summary>')
             html = html.replace('<p id="empty" class="empty-state" role="status"></p>\n            </section>',
                                 '<p id="empty" class="empty-state" role="status"></p></details></section>')
             historical = extract("<!-- historical fundamentals start -->", "<!-- historical fundamentals end -->")

@@ -54,6 +54,80 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
     // The selected quote remains in the same batch, so no request is needed.
   });
 
+  // The same watchlist panel moves between the desktop grid and the compact
+  // mobile slot. Both views use the existing symbols and selection handler.
+  let renderQuickSwitch = () => {};
+  if (stockPage) {
+    const panel = $("watchlist-panel");
+    const disclosure = $("watchlist-disclosure");
+    const row = $("watchlist-quick-switch");
+    const viewAll = $("watchlist-view-all");
+    const mobile = document.defaultView.matchMedia("(max-width: 900px)");
+    const desktopAnchor = document.createComment("Watchlist sidebar");
+    panel.before(desktopAnchor);
+
+    function syncDisclosure() {
+      viewAll.setAttribute("aria-expanded", String(disclosure.open));
+      $("watchlist-view-all-label").textContent = disclosure.open ? tr("Tutup", "Close") : tr("Lihat semua", "View all");
+    }
+
+    function revealSelected() {
+      if (!mobile.matches) return;
+      const active = row.querySelector('[aria-pressed="true"]');
+      if (!active) return;
+      const bounds = row.getBoundingClientRect();
+      const chip = active.getBoundingClientRect();
+      // Scroll only the ticker strip (not the page or the chart).
+      if (chip.left < bounds.left + 2) row.scrollLeft += chip.left - bounds.left - 2;
+      else if (chip.right > bounds.right - 2) row.scrollLeft += chip.right - bounds.right + 2;
+    }
+
+    function placePanel() {
+      const focused = panel.contains(document.activeElement) ? document.activeElement : null;
+      if (mobile.matches) $("watchlist-mobile-slot").append(panel);
+      else desktopAnchor.after(panel);
+      disclosure.open = !mobile.matches;
+      panel.setAttribute("aria-labelledby", mobile.matches ? "watchlist-quick-heading" : "watchlist-heading");
+      syncDisclosure();
+      if (focused) {
+        const target = focused.getClientRects().length ? focused : mobile.matches ? viewAll : $("watchlist-heading");
+        target.focus({ preventScroll: true });
+      }
+      revealSelected();
+    }
+
+    viewAll.addEventListener("click", () => {
+      disclosure.open = !disclosure.open;
+      syncDisclosure();
+    });
+    disclosure.addEventListener("toggle", syncDisclosure);
+    mobile.addEventListener("change", placePanel);
+    placePanel();
+
+    renderQuickSwitch = () => {
+      const chips = [...row.children];
+      const membershipChanged = chips.length !== symbols.length || chips.some((chip, i) => chip.dataset.quickSymbol !== symbols[i]);
+      if (membershipChanged) {
+        const focused = row.contains(document.activeElement) ? document.activeElement.dataset.quickSymbol : null;
+        row.replaceChildren(...symbols.map(symbol => {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.dataset.quickSymbol = symbol;
+          chip.textContent = symbol;
+          chip.addEventListener("click", () => selectStock(symbol));
+          return chip;
+        }));
+        if (focused) ([...row.children].find(chip => chip.dataset.quickSymbol === focused) || viewAll).focus({ preventScroll: true });
+      }
+      const changed = ![...row.children].some(chip => chip.dataset.quickSymbol === selected && chip.getAttribute("aria-pressed") === "true");
+      for (const chip of row.children) chip.setAttribute("aria-pressed", String(chip.dataset.quickSymbol === selected));
+      row.hidden = !symbols.length;
+      $("watchlist-quick-empty").hidden = Boolean(symbols.length);
+      syncDisclosure();
+      if (membershipChanged || changed) revealSelected();
+    };
+  }
+
   function renderList() {
     const focusedStock = document.activeElement;
     const focusedTicker = focusedStock?.dataset?.ticker;
@@ -110,6 +184,7 @@ export function createWatchlistPanel({ document, api, formatting, i18n, metaStat
   function render() {
     renderList();
     renderDetail();
+    renderQuickSwitch();
     $("retry-quotes").hidden = !quotesPanel.error;
     const missing = quotesPanel.meta && !quotesPanel.loading && !quotesPanel.error ? requestedSymbols().filter(s => !rows.some(q => q.symbol === s)) : [];
     $("notice").textContent = metaState(quotesPanel) + (missing.length ? tr(" · Tidak ditemukan: ", " · Not found: ") + missing.join(", ") : "");

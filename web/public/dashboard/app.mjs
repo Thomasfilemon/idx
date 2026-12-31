@@ -116,7 +116,6 @@ export function initDashboard({ document, fetch, storage }) {
     if (url.href !== browser.location.href) browser.history[method](null, "", url);
   }
   if (stockPage) {
-    $("watchlist-disclosure").open = browser.matchMedia("(min-width: 901px)").matches;
     rangeControl.set(route.range);
     history.update();
     fundamentals.update();

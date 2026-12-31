@@ -274,7 +274,7 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#detail-title")).to_contain_text("BBRI")
     expect(page.locator('#history-range [data-range="3y"]')).to_have_attribute("aria-pressed", "true")
     if width <= 900:
-        page.locator("#watchlist-heading").click()
+        page.locator("#watchlist-view-all").click()
     expect(page.locator("#live-fundamentals")).to_be_visible()
     expect(page.locator("#live-fundamentals-data")).to_be_visible()
     assert live_requests[-1].endswith("/api/fundamentals/live?symbol=BBRI")
@@ -305,7 +305,7 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#history-rows tr")).to_have_count(0)
     assert page.locator("#issuer-search").bounding_box()["y"] < page.locator("#history-panel").bounding_box()["y"]
     if width <= 900:
-        assert page.locator(".dashboard-list").bounding_box()["y"] >= page.locator("#history-panel").bounding_box()["y"]
+        assert page.locator(".dashboard-list").bounding_box()["y"] < page.locator(".quote-summary").bounding_box()["y"]
     else:
         assert page.locator(".dashboard-list").bounding_box()["x"] > page.locator("#history-panel").bounding_box()["x"]
     expect(page.locator("#history-loading")).to_be_hidden()
@@ -585,7 +585,7 @@ def preview_smoke(browser, width, screenshots, preview):
     expect(page.locator("#live-fundamentals-heading")).to_have_text("Fundamental dari penyedia data")
     expect(page.locator("#live-fundamentals-cap")).to_have_text("1,23 T IDR")
     if width <= 900:
-        page.locator("#watchlist-heading").click()
+        page.locator("#watchlist-view-all").click()
     page.locator("#symbol").fill("BBRI")
     page.locator("#add").click()
     expect(page.locator("#live-fundamentals-data")).to_be_visible()
