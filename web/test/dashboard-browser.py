@@ -272,7 +272,9 @@ def smoke(browser, name, width, screenshots):
     assert (market_requests, quote_requests) == (counts[0] + 1, counts[1])
     page.goto(SITE + "/stock.html?symbol=bbri.jk&range=3y")
     expect(page.locator("#detail-title")).to_contain_text("BBRI")
-    expect(page.locator("#history-range")).to_have_value("3y")
+    expect(page.locator('#history-range [data-range="3y"]')).to_have_attribute("aria-pressed", "true")
+    if width <= 900:
+        page.locator("#watchlist-view-all").click()
     expect(page.locator("#live-fundamentals")).to_be_visible()
     expect(page.locator("#live-fundamentals-data")).to_be_visible()
     assert live_requests[-1].endswith("/api/fundamentals/live?symbol=BBRI")
@@ -297,24 +299,24 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#fundamentals-sources a")).to_have_attribute("href", "https://example.test/filing")
     assert page.locator("#fundamentals").evaluate("(el) => el.scrollWidth <= el.clientWidth")
     page.get_by_role("combobox", name="Bahasa").select_option("en")
-    expect(page.locator("#fundamentals-heading")).to_have_text("Fundamental analysis")
+    expect(page.locator("#fundamentals-heading")).to_have_text("Historical fundamentals")
     expect(page.locator("#fundamentals-cap")).to_have_text("Rp554.71 tn")
     page.get_by_role("combobox", name="Language").select_option("id")
     expect(page.locator("#history-rows tr")).to_have_count(0)
     assert page.locator("#issuer-search").bounding_box()["y"] < page.locator("#history-panel").bounding_box()["y"]
     if width <= 900:
-        assert page.locator(".dashboard-list").bounding_box()["y"] >= page.locator("#history-panel").bounding_box()["y"]
+        assert page.locator(".dashboard-list").bounding_box()["y"] < page.locator(".quote-summary").bounding_box()["y"]
     else:
         assert page.locator(".dashboard-list").bounding_box()["x"] > page.locator("#history-panel").bounding_box()["x"]
     expect(page.locator("#history-loading")).to_be_hidden()
-    period.select_option("3w")
+    page.locator('#history-range [data-range="3w"]').click()
     assert "symbol=BBRI&range=3w" in page.url
     page.go_back()
-    expect(period).to_have_value("3y")
+    expect(page.locator('#history-range [data-range="3y"]')).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#history-style")).to_have_value("line")
     expect(page.locator("#history-style")).to_be_disabled()
     expect(page.locator("#financial-chart canvas").first).to_be_visible()
-    period.select_option("3mo")
+    page.locator('#history-range [data-range="3mo"]').click()
     expect(page.locator("#history-style")).to_have_value("candlestick")
     expect(page.locator("#history-style")).to_be_enabled()
     canvas = page.locator("#financial-chart canvas").first
@@ -332,11 +334,15 @@ def smoke(browser, name, width, screenshots):
     assert controls.locator("label").evaluate_all("(els) => els.every(el => el.getBoundingClientRect().height >= 44)")
     expect(page.locator("#history-first-date")).to_have_text("2026-11-19")
     expect(page.locator("#history-last-date")).to_have_text("2026-12-01")
+    if not page.locator("#manual-observation").evaluate("(el) => el.open"):
+        page.locator("#manual-observation summary").click()
     assert page.locator(".history-slider-dates").evaluate("""el => {
         const rect = el.getBoundingClientRect();
         return el.firstElementChild.getBoundingClientRect().left === rect.left
             && el.lastElementChild.getBoundingClientRect().right === rect.right;
     }""")
+    if not page.locator("#manual-observation").evaluate("(el) => el.open"):
+        page.locator("#manual-observation summary").click()
     page.locator("#history-point").press("Home")
     for key, value in {"close": "Rp3.700", "open": "Rp3.700", "high": "Rp3.800",
                        "low": "Rp3.650", "volume": "—"}.items():
@@ -382,21 +388,30 @@ def smoke(browser, name, width, screenshots):
     controls.get_by_label("RSI14").check()
     controls.get_by_label("MACD").check()
     assert page.locator("#financial-chart canvas").count() > baseline
+    if not page.locator("#manual-observation").evaluate("(el) => el.open"):
+        page.locator("#manual-observation summary").click()
     page.locator("#history-point").press("Home")
     expect(page.locator("#indicator-readout")).to_contain_text("RSI14 60")
     controls.get_by_label("RSI14").uncheck()
     controls.get_by_label("MACD").uncheck()
     expect(page.locator("#financial-chart canvas")).to_have_count(baseline)
     expect(page.locator("#history-status")).to_contain_text("Data lama")
-    period.select_option("3w")
+    page.locator('#history-range [data-range="3w"]').click()
     expect(page.locator("#history-older")).to_have_count(0)
     expect(page.locator("#history-dates")).to_contain_text("2026-11-19")
     canvas = page.locator("#financial-chart canvas").first
     expect(canvas).to_be_visible()
     original_canvas = canvas.element_handle()
+    page.locator('#history-range [data-range="3w"]').click()
+    assert original_canvas.evaluate("(el) => el.isConnected")
     original_chart = page.locator("#financial-chart").bounding_box()
     loading = page.locator("#history-page-loading")
     expect(loading).to_be_hidden()
+    if not mobile:
+        page.locator("#financial-chart").hover()
+        page.mouse.wheel(0, 240)
+        page.wait_for_timeout(250)
+        assert not older_responses, "Page scroll over chart must not load earlier history"
     if mobile:
         page.locator("#financial-chart").press("ArrowLeft")
     else:
@@ -428,11 +443,13 @@ def smoke(browser, name, width, screenshots):
     assert original_canvas.evaluate("(el) => el.isConnected")
     assert page.locator("#financial-chart").bounding_box()["height"] == original_chart["height"]
     expect(page.locator("#history-older")).to_have_count(0)
-    expect(period).to_have_value("3w")
+    expect(page.locator('#history-range [data-range="3w"]')).to_have_attribute("aria-pressed", "true")
     assert "range=3w" in page.url
+    if not page.locator("#manual-observation").evaluate("(el) => el.open"):
+        page.locator("#manual-observation summary").click()
     page.locator("#history-point").press("Home")
     expect(page.locator("#indicator-readout")).to_contain_text("SMA20 3.500")
-    period.select_option("all")
+    page.locator('#history-range [data-range="all"]').click()
     expect(page.locator("#weekly-notice")).to_be_visible()
     page.locator("#history-style").select_option("candlestick")
     expect(page.locator("#history-style")).to_have_value("candlestick")
@@ -452,7 +469,7 @@ def smoke(browser, name, width, screenshots):
     assert original_canvas.evaluate("(el) => el.isConnected")
     assert not older_responses
     expect(page.locator("#history-older")).to_have_count(0)
-    period.select_option("3mo")
+    page.locator('#history-range [data-range="3mo"]').click()
     page.locator("#symbol").fill("BBCA")
     page.locator("#add").click()
     expect(page.locator("#history-status")).to_contain_text("Belum ada data historis BBCA")
@@ -464,6 +481,21 @@ def smoke(browser, name, width, screenshots):
     expect(page.locator("#history-retry")).to_be_visible()
     expect(page.locator("#history-status")).to_contain_text("Histori TLKM belum dapat dimuat")
     assert live_requests, "Public build must load live fundamentals automatically"
+    page.locator("#issuer-query").fill("ASII")
+    page.locator("#issuer-search button").click()
+    page.locator("#issuer-results button").first.click()
+    expect(page.locator("#detail-title")).to_have_text("ASII")
+    expect(page.locator('#stocks [data-ticker="ASII"]')).to_have_count(0)
+    expect(page.locator("#watchlist-toggle")).to_have_attribute("aria-pressed", "false")
+    # Wait for the selected issuer's existing quote batch before toggling.
+    expect(page.locator("#refresh")).to_have_attribute("aria-disabled", "false")
+    count_before = quote_requests
+    page.locator("#watchlist-toggle").click()
+    expect(page.locator('#stocks [data-ticker="ASII"]')).to_have_count(1)
+    page.locator("#watchlist-toggle").click()
+    expect(page.locator('#stocks [data-ticker="ASII"]')).to_have_count(0)
+    expect(page.locator("#detail-title")).to_have_text("ASII")
+    assert quote_requests == count_before
     expect(page.locator("#live-fundamentals")).to_be_visible()
     assert not errors, errors
     page.close()
@@ -552,6 +584,8 @@ def preview_smoke(browser, width, screenshots, preview):
     page.locator("#dashboard-language").select_option("id")
     expect(page.locator("#live-fundamentals-heading")).to_have_text("Fundamental dari penyedia data")
     expect(page.locator("#live-fundamentals-cap")).to_have_text("1,23 T IDR")
+    if width <= 900:
+        page.locator("#watchlist-view-all").click()
     page.locator("#symbol").fill("BBRI")
     page.locator("#add").click()
     expect(page.locator("#live-fundamentals-data")).to_be_visible()

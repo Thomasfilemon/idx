@@ -445,3 +445,150 @@ th[aria-sort] .history-sort span:last-child { color: var(--history-accent); }
 .live-fundamentals-panel .detail-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
 .live-fundamentals-panel .detail-grid > div { min-width: 0; }
 .live-fundamentals-panel .notice { overflow-wrap: anywhere; }
+
+/* Stock Explorer: keep the primary chart above detailed tools and the sidebar
+   independent of the full-width fundamentals area. */
+[data-page="stock"] .dashboard-section { padding-block: 18px 44px; }
+[data-page="stock"] #dashboard > .section-kicker,
+[data-page="stock"] .dashboard-heading p { display: none; }
+[data-page="stock"] .dashboard-heading h1 { font-size: clamp(1.25rem, 2.2vw, 1.7rem); margin: 0; }
+[data-page="stock"] .dashboard-shell { font-variant-numeric: tabular-nums; }
+[data-page="stock"] .stock-search { padding: 10px 16px; }
+[data-page="stock"] .stock-search .search { margin: 0; }
+[data-page="stock"] .stock-search .notice { font-size: .75rem; margin-top: 5px; }
+[data-page="stock"] .stock-search .notice:empty,
+[data-page="stock"] .quote-summary .notice:empty,
+[data-page="stock"] #history-chart-status:empty,
+[data-page="stock"] #history-status:empty { display: none; }
+[data-page="stock"] .quote-summary { padding: 14px 16px; border-bottom: 1px solid #344454; }
+[data-page="stock"] .quote-summary .section-head { margin: 0 0 2px; }
+[data-page="stock"] .quote-summary .section-head h3 { font-size: 1.25rem; }
+[data-page="stock"] .quote-summary .company-name { margin: 0 0 9px; overflow-wrap: anywhere; }
+[data-page="stock"] .quote-summary .detail-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px 16px; margin: 0; }
+[data-page="stock"] .quote-summary .detail-grid > div { background: transparent; border: 0; padding: 0; min-width: 0; }
+[data-page="stock"] .quote-summary .detail-grid strong { font-size: .95rem; overflow-wrap: anywhere; }
+[data-page="stock"] #detail-price { font-size: 1.45rem; line-height: 1.25; }
+[data-page="stock"] .quote-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 9px; }
+[data-page="stock"] .quote-actions .dashboard-toolbar { background: transparent; border: 0; padding: 0; }
+[data-page="stock"] .quote-actions button { min-height: 44px; }
+[data-page="stock"] .quote-summary .panel-feedback { margin-top: 6px; }
+[data-page="stock"] .quote-summary .panel-feedback .notice { font-size: .75rem; }
+[data-page="stock"] .dashboard-body { grid-template-columns: minmax(0, 1fr) minmax(260px, 310px); }
+[data-page="stock"] .dashboard-list { grid-column: 2; grid-row: 1; padding: 14px; border: 0; border-left: 1px solid #344454; }
+[data-page="stock"] #watchlist-disclosure summary { font-weight: 700; cursor: pointer; min-height: 44px; padding-block: 12px; }
+[data-page="stock"] .explorer-controls { grid-template-columns: minmax(0, 1fr); }
+[data-page="stock"] #history-panel { grid-column: 1; padding: 14px 16px; }
+[data-page="stock"] #chart-heading { font-size: 1rem; margin: 0 0 4px; }
+[data-page="stock"] #history-status { font-size: .75rem; margin: 0 0 6px; overflow-wrap: anywhere; }
+[data-page="stock"] .chart-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
+[data-page="stock"] .chart-toolbar #history-interval { font-size: .8rem; color: #aab9c9; margin-right: auto; }
+[data-page="stock"] .chart-toolbar label { margin: 0; font-size: .8rem; }
+[data-page="stock"] .chart-toolbar select { min-height: 44px; padding: 6px; }
+[data-page="stock"] .financial-chart-frame { order: initial; margin: 0; }
+[data-page="stock"] .range-selector { display: flex; justify-content: space-between; gap: 0; border-bottom: 1px solid #344454; margin: 2px 0 12px; }
+[data-page="stock"] .range-selector button { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 0 2px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: #aab9c9; font-size: .85rem; font-weight: 650; }
+[data-page="stock"] .range-selector button:hover { color: #edf0f4; }
+[data-page="stock"] .range-selector button[aria-pressed="true"] { color: #a6ef79; border-bottom-color: #a6ef79; }
+[data-page="stock"] :is(button, summary, select, input):focus-visible { outline: 2px solid #a6ef79; outline-offset: 2px; }
+[data-page="stock"] #history-data:not([hidden]) { display: block; }
+[data-page="stock"] #indicator-controls { display: grid; grid-template-columns: minmax(0, 1fr); }
+[data-page="stock"] .indicator-group > span { display: block; font-size: .75rem; color: #aab9c9; margin: 3px 0 6px; }
+[data-page="stock"] .indicator-buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+[data-page="stock"] #indicator-controls label { padding-inline: 10px; }
+[data-page="stock"] .history-observation-values { grid-template-columns: repeat(auto-fit, minmax(min(100%, 90px), 1fr)); }
+[data-page="stock"] .history-observation-values > div { padding: 0; border: 0; }
+[data-page="stock"] .history-inspector { margin-top: 10px; }
+[data-page="stock"] #manual-observation > summary { color: #c6d2e1; font-size: .875rem; }
+[data-page="stock"] .fundamental-stack { grid-column: 1 / -1; min-width: 0; padding: 16px; }
+[data-page="stock"] .fundamentals-panel { margin-top: 0; padding-top: 0; border: 0; }
+[data-page="stock"] #fundamentals { border-top: 1px solid #344454; margin-top: 22px; padding-top: 16px; }
+[data-page="stock"] .fundamental-group { margin: 15px 0 8px; color: #c6d2e1; font-size: .9rem; }
+[data-page="stock"] .fundamentals-panel .detail-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 166px), 1fr)); }
+[data-page="stock"] .fundamentals-panel .detail-grid strong { overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  [data-page="stock"] .dashboard-body { grid-template-columns: minmax(0, 1fr); }
+  [data-page="stock"] .dashboard-list { grid-column: 1; grid-row: auto; border-left: 0; border-bottom: 1px solid #344454; }
+}
+@media (max-width: 620px) {
+  [data-page="stock"] .dashboard-section { padding-inline: 8px; padding-top: 9px; }
+  [data-page="stock"] .site-header { padding-inline: 12px; gap: 0 8px; }
+  [data-page="stock"] .top-nav { justify-content: space-between; margin: 0; gap: 0 8px; }
+  [data-page="stock"] .stock-search, [data-page="stock"] .quote-summary, [data-page="stock"] #history-panel { padding-inline: 10px; }
+  [data-page="stock"] .quote-summary .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; }
+  [data-page="stock"] .quote-summary .detail-grid span { font-size: .7rem; }
+  [data-page="stock"] .quote-summary .detail-grid strong { font-size: .82rem; }
+  [data-page="stock"] #detail-price { font-size: 1.35rem; }
+  [data-page="stock"] .quote-actions { margin-top: 6px; }
+  [data-page="stock"] .quote-actions button { padding-inline: 8px; font-size: .75rem; }
+  [data-page="stock"] .chart-toolbar select { font-size: .875rem; }
+  [data-page="stock"] .fundamentals-panel .detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  [data-page="stock"] .fundamental-stack { padding-inline: 10px; }
+}
+/* Use a compact quote strip on desktop, and keep the heading/type on one line
+   when space permits. The price, volume and timestamps remain fully readable. */
+[data-page="stock"] .logo-icon { display: flex; align-items: center; justify-content: center; }
+[data-page="stock"] .quote-summary { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(0, 3fr); gap: 8px 18px; align-items: center; }
+[data-page="stock"] .quote-summary .quote-identity { min-width: 0; }
+[data-page="stock"] .quote-summary .company-name { margin: 0; }
+[data-page="stock"] .quote-summary .quote-actions { margin: 0; }
+[data-page="stock"] .quote-summary .panel-feedback { margin: 0; }
+[data-page="stock"] #watchlist-feedback:not(:empty) { grid-column: 1 / -1; }
+[data-page="stock"] .quote-summary .detail-grid { align-items: start; }
+[data-page="stock"] #history-status { margin: 0 0 10px; }
+@media (min-width: 901px) {
+  [data-page="stock"] .site-header { height: 72px; }
+  [data-page="stock"] .quote-summary .quote-actions { grid-column: 1 / -1; }
+  [data-page="stock"] .quote-summary .panel-feedback { grid-column: 1 / -1; }
+  [data-page="stock"] .stock-search .search-line { max-width: 720px; }
+}
+@media (max-width: 900px) {
+  [data-page="stock"] .quote-summary { display: block; }
+  [data-page="stock"] .quote-summary .company-name { margin-bottom: 6px; }
+  [data-page="stock"] .quote-summary .quote-actions { margin-top: 6px; }
+  [data-page="stock"] .quote-summary .panel-feedback { margin-top: 5px; }
+}
+@media (max-width: 620px) {
+  [data-page="stock"] .site-header { padding-block: 4px; }
+  [data-page="stock"] .stock-search .search > label { margin-bottom: 4px; }
+  [data-page="stock"] .stock-search { padding-block: 7px; }
+  [data-page="stock"] .quote-summary { padding-block: 10px; }
+  [data-page="stock"] #history-panel { padding-block: 9px; }
+  [data-page="stock"] .chart-toolbar { margin-bottom: 3px; }
+  [data-page="stock"] .quote-summary .detail-grid { gap: 4px 12px; }
+}
+@media (min-width: 901px) {
+  [data-page="stock"] .quote-summary { grid-template-columns: minmax(300px, 1fr) minmax(0, 2.65fr); }
+  [data-page="stock"] .quote-summary .quote-actions { grid-column: 1; }
+  [data-page="stock"] .quote-summary .panel-feedback { grid-column: 2; }
+  [data-page="stock"] #history-panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+  [data-page="stock"] #history-panel > *, [data-page="stock"] #history-chart-area > * { grid-column: 1 / -1; }
+  [data-page="stock"] #history-panel > #chart-heading { grid-column: 1; align-self: center; }
+  [data-page="stock"] #history-chart-area:not([hidden]) { display: contents; }
+  [data-page="stock"] #history-chart-area > .chart-toolbar { grid-column: 2; }
+}
+
+/* Quick switching uses the same watchlist panel, moved above the mobile quote. */
+[data-page="stock"] .watchlist-quick-nav,
+[data-page="stock"] #watchlist-mobile-slot:empty { display: none; }
+@media (max-width: 900px) {
+  [data-page="stock"] #watchlist-mobile-slot { min-width: 0; }
+  [data-page="stock"] #watchlist-panel { padding: 4px 14px 10px; }
+  [data-page="stock"] .watchlist-quick-nav { display: block; min-width: 0; }
+  [data-page="stock"] .watchlist-quick-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  [data-page="stock"] .watchlist-quick-heading h3 { font-size: .95rem; margin: 0; font-weight: 600; }
+  [data-page="stock"] #watchlist-view-all { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px; border: 0; background: transparent; color: #a6ef79; font-size: .85rem; }
+  [data-page="stock"] .watchlist-chevron { width: 7px; height: 7px; border-top: 1.5px solid currentColor; border-right: 1.5px solid currentColor; transform: rotate(45deg); }
+  [data-page="stock"] #watchlist-view-all[aria-expanded="true"] .watchlist-chevron { transform: rotate(-45deg); }
+  [data-page="stock"] #watchlist-quick-switch:not([hidden]) { display: flex; gap: 8px; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; padding: 3px; }
+  [data-page="stock"] #watchlist-quick-switch button { flex: 0 0 auto; min-height: 44px; min-width: 68px; padding: 0 12px; border: 1px solid #344454; border-radius: 8px; background: #192231; color: #c6d2e1; font-weight: 650; font-size: .9rem; white-space: nowrap; }
+  [data-page="stock"] #watchlist-quick-switch button:hover { border-color: #8291a5; color: #edf0f4; }
+  [data-page="stock"] #watchlist-quick-switch button[aria-pressed="true"] { border-color: #a6ef79; color: #a6ef79; background: #1e302b; }
+  [data-page="stock"] #watchlist-quick-empty { margin: 0; }
+  [data-page="stock"] #watchlist-disclosure { min-width: 0; }
+  [data-page="stock"] #watchlist-disclosure > summary { display: none; }
+  [data-page="stock"] #watchlist-disclosure[open] { margin-top: 10px; padding-top: 12px; border-top: 1px solid #344454; }
+  [data-page="stock"] #watchlist-disclosure #stocks { max-height: min(48vh, 24rem); overflow-y: auto; padding: 3px; }
+}
+@media (max-width: 620px) {
+  [data-page="stock"] #watchlist-panel { padding-inline: 10px; }
+}

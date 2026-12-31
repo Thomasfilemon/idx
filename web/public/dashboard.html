@@ -60,6 +60,7 @@
         <div class="section-kicker" data-en="02 / LIVE MARKET INTELLIGENCE">02 / DATA PASAR</div>
         <div class="dashboard-heading"><div><h2 data-en="Explore the market.">Jelajahi pasar.</h2><p data-en="Explore the latest available market data from the Rust API. Quotes may be delayed.">Jelajahi data pasar terbaru yang tersedia dari API Rust. Harga dapat tertunda.</p></div></div>
         <div class="dashboard-shell">
+<!-- toolbar start -->
           <div class="dashboard-toolbar">
             <span id="mode" class="mode" data-en="Loading market data…">Memuat data pasar…</span>
             <button id="refresh" class="action-button" type="button">
@@ -67,6 +68,7 @@
               <span id="refresh-label" data-en="Refresh data">Perbarui data</span>
             </button>
           </div>
+<!-- toolbar end -->
 <!-- pages market dashboard -->
           <section class="market-panel" aria-labelledby="market-heading">
             <div class="market-panel-left">
@@ -127,10 +129,12 @@
                 <div class="search-line"><input id="symbol" maxlength="15" autocomplete="off" placeholder="Contoh BBCA" data-en-placeholder="For example, BBCA" aria-describedby="symbol-feedback"><button id="add" type="submit" data-en="Add">Tambah</button></div>
                 <p id="symbol-feedback" class="notice" role="status"></p>
               </form>
+<!-- quote feedback start -->
               <div class="panel-feedback">
                 <p id="notice" class="notice" role="status" data-en="Connecting to the API…">Menghubungkan ke API…</p>
                 <button id="retry-quotes" class="action-button" type="button" hidden data-en="Retry watchlist">Muat ulang watchlist</button>
               </div>
+<!-- quote feedback end -->
               <div class="explorer-controls">
                 <div><label for="explorer-search" data-en="Filter watchlist">Cari di watchlist</label><div class="search-field">
                   <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
@@ -141,6 +145,7 @@
               <div id="stocks" class="stocks" aria-label="Saham dalam watchlist" data-en-aria-label="Stocks in the watchlist"></div>
               <p id="empty" class="empty-state" role="status"></p>
             </section>
+<!-- quote start -->
             <section class="detail" aria-labelledby="detail-title">
               <div class="section-head">
                 <h3 id="detail-title" data-en="Stock details">Detail saham</h3>
@@ -153,15 +158,21 @@
                 <div><span data-en="Volume (shares)">Volume (saham)</span><strong id="detail-volume">—</strong></div>
                 <div><span data-en="Quote time">Waktu data saham</span><strong id="detail-time">—</strong></div>
               </div>
+<!-- quote end -->
 <!-- history start -->
               <details id="history-panel" class="history-panel">
                 <summary data-en="Historical chart">Grafik historis</summary>
+<!-- range start -->
                 <label for="history-range" data-en="Date range">Rentang waktu</label>
                 <select id="history-range"><option value="3w" data-en="3 weeks">3 minggu</option><option value="1mo" selected data-en="1 month">1 bulan</option><option value="3mo" data-en="3 months">3 bulan</option><option value="ytd" data-en="Year to date">YTD (sejak awal tahun)</option><option value="1y" data-en="1 year">1 tahun</option><option value="3y" data-en="3 years">3 tahun</option></select>
+<!-- range end -->
+<!-- chart status start -->
                 <p id="history-status" class="notice" role="status"></p>
+<!-- chart status end -->
                 <button id="history-retry" class="action-button" type="button" hidden data-en="Retry history">Muat ulang histori</button>
                 <div id="history-loading" class="history-skeleton" aria-hidden="true" hidden></div>
                 <div id="history-data" hidden>
+<!-- chart area start -->
                   <label for="history-style" data-en="Price chart">Grafik harga</label>
                   <select id="history-style"><option value="candlestick">Candlestick</option><option value="line" data-en="Line">Garis</option></select>
                   <p id="history-chart-status" class="notice" role="status"></p>
@@ -173,14 +184,19 @@
                     </div>
                   </div>
                   <p id="history-page-error" class="notice" role="status" hidden></p>
+<!-- chart area end -->
 <!-- pages stock -->
                   <fieldset id="indicator-controls"><legend data-en="Technical indicators">Indikator teknikal</legend>
+                    <div class="indicator-group"><span data-en="Price overlays">Overlay harga</span><div class="indicator-buttons">
                     <label data-indicator="sma20"><input type="checkbox" value="sma20" checked><span class="indicator-dot" aria-hidden="true"></span><span>SMA20</span></label>
                     <label data-indicator="sma50"><input type="checkbox" value="sma50"><span class="indicator-dot" aria-hidden="true"></span><span>SMA50</span></label>
                     <label data-indicator="sma200"><input type="checkbox" value="sma200"><span class="indicator-dot" aria-hidden="true"></span><span>SMA200</span></label>
                     <label data-indicator="ema20"><input type="checkbox" value="ema20"><span class="indicator-dot" aria-hidden="true"></span><span>EMA20</span></label>
+                    </div></div>
+                    <div class="indicator-group"><span data-en="Oscillators">Osilator</span><div class="indicator-buttons">
                     <label data-indicator="rsi14"><input type="checkbox" value="rsi14"><span class="indicator-dot" aria-hidden="true"></span><span>RSI14</span></label>
                     <label data-indicator="macd"><input type="checkbox" value="macd"><span class="indicator-dot" aria-hidden="true"></span><span>MACD</span></label>
+                    </div></div>
                   </fieldset>
                   <div class="indicator-disclaimer">
                     <span class="indicator-info" aria-hidden="true">i</span>
@@ -191,7 +207,7 @@
                   <div class="history-meta">
 <!-- pages stock -->
                     <div class="history-card history-meta-primary stock-history-only">
-                      <span class="history-card-label" data-en="Observation date">Tanggal observasi</span>
+                      <span class="history-card-label" data-en="Indicator values">Nilai indikator</span>
                       <p id="indicator-readout" class="notice"></p>
                     </div>
 <!-- end pages -->
@@ -219,12 +235,17 @@
                     </figure>
                   </div>
                   <div class="history-inspector">
+<!-- pages stock -->
+                    <details id="manual-observation"><summary data-en="Inspect an observation manually">Lihat observasi secara manual</summary>
+<!-- end pages -->
                     <label for="history-point" data-en="Inspect an observation">Lihat observasi</label>
                     <input id="history-point" class="history-point" type="range" min="0" max="0" value="0" aria-describedby="history-observation-text">
 <!-- pages stock -->
                     <div class="history-slider-dates stock-history-only" aria-hidden="true">
                       <time id="history-first-date"></time><time id="history-last-date"></time>
                     </div>
+                    </details>
+<!-- observation start -->
                     <div id="history-observation" class="history-card stock-history-only">
                       <div class="history-observation-heading">
                         <span data-en="Selected date">Tanggal terpilih</span> <time id="history-observation-date"></time>
@@ -238,6 +259,7 @@
                         <div><dt>Volume</dt><dd id="history-observation-volume"></dd></div>
                       </dl>
                     </div>
+<!-- observation end -->
 <!-- end pages -->
                     <p id="history-observation-text" class="notice"></p>
                   </div>
@@ -273,8 +295,9 @@
               </details>
 <!-- history end -->
 <!-- pages stock -->
+<!-- historical fundamentals start -->
               <section id="fundamentals" class="fundamentals-panel" aria-labelledby="fundamentals-heading">
-                <div class="section-head"><h3 id="fundamentals-heading" data-en="Fundamental analysis">Analisis fundamental</h3></div>
+                <div class="section-head"><h3 id="fundamentals-heading" data-en="Historical fundamentals">Fundamental historis</h3></div>
                 <p id="fundamentals-status" class="notice" role="status"></p>
                 <button id="fundamentals-retry" class="action-button" type="button" hidden data-en="Retry fundamentals">Muat ulang fundamental</button>
                 <div id="fundamentals-data" hidden>
@@ -290,6 +313,7 @@
                   <p id="fundamentals-verified" class="notice"></p>
                 </div>
               </section>
+<!-- historical fundamentals end -->
 <!-- live fundamentals start -->
               <section id="live-fundamentals" class="fundamentals-panel live-fundamentals-panel" aria-labelledby="live-fundamentals-heading" hidden>
                 <div class="section-head"><h3 id="live-fundamentals-heading" data-en="Provider-reported fundamentals">Fundamental dari penyedia data</h3></div>
@@ -297,13 +321,20 @@
                 <button id="live-fundamentals-load" class="action-button" type="button"></button>
                 <p id="live-fundamentals-status" class="notice" role="status"></p>
                 <div id="live-fundamentals-data" hidden>
+                  <h4 class="fundamental-group" data-en="Valuation &amp; per-share data">Valuasi &amp; data per saham</h4>
                   <div class="detail-grid">
                     <div><span data-en="Market capitalization">Kapitalisasi pasar</span><strong id="live-fundamentals-cap"></strong></div>
                     <div><span data-en="Trailing EPS (per share)">EPS trailing (per saham)</span><strong id="live-fundamentals-eps"></strong></div>
                     <div><span data-en="Trailing P/E">P/E trailing</span><strong id="live-fundamentals-pe"></strong></div>
                     <div><span data-en="P/B (provider-reported)">P/B (dari penyedia)</span><strong id="live-fundamentals-pb"></strong></div>
+                  </div>
+                  <h4 class="fundamental-group" data-en="Profitability">Profitabilitas</h4>
+                  <div class="detail-grid">
                     <div><span>ROE</span><strong id="live-fundamentals-roe"></strong></div>
                     <div><span>ROA</span><strong id="live-fundamentals-roa"></strong></div>
+                  </div>
+                  <h4 class="fundamental-group" data-en="Financial health &amp; dividends">Kesehatan keuangan &amp; dividen</h4>
+                  <div class="detail-grid">
                     <div><span data-en="Dividend yield">Imbal hasil dividen</span><strong id="live-fundamentals-yield"></strong></div>
                     <div><span data-en="Debt to equity">Utang terhadap ekuitas</span><strong id="live-fundamentals-de"></strong></div>
                   </div>
